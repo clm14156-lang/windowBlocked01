@@ -38,6 +38,8 @@ public sealed class NamedPipeServiceWorker : BackgroundService
     private readonly IClientIdentityResolver _identityResolver;
     private readonly ILogger<NamedPipeServiceWorker> _logger;
     private readonly string _pipeName;
+    private readonly IHostApplicationLifetime? _applicationLifetime;
+    private readonly ApplicationExitCoordinator _applicationExit = new();
     private readonly ConcurrentDictionary<int, Task> _connections = new();
     private int _connectionId;
 
@@ -45,12 +47,14 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         IUserStateCoordinatorProvider coordinatorProvider,
         IClientIdentityResolver identityResolver,
         ILogger<NamedPipeServiceWorker> logger,
-        string? pipeName = null)
+        string? pipeName = null,
+        IHostApplicationLifetime? applicationLifetime = null)
     {
         _coordinatorProvider = coordinatorProvider;
         _identityResolver = identityResolver;
         _logger = logger;
         _pipeName = string.IsNullOrWhiteSpace(pipeName) ? IpcProtocol.DefaultPipeName : pipeName;
+        _applicationLifetime = applicationLifetime;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -144,6 +148,7 @@ public sealed class NamedPipeServiceWorker : BackgroundService
             {
                 identity = _identityResolver.Resolve(pipe);
                 coordinator = _coordinatorProvider.GetForIdentity(identity);
+                if (!_applicationExit.Register(coordinator)) return;
             }
             catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
             {
@@ -272,6 +277,7 @@ public sealed class NamedPipeServiceWorker : BackgroundService
 
             writeGate.Dispose();
             await pipe.DisposeAsync();
+            await _applicationExit.CancelAsync(focusConnectionId);
             if (coordinator is not null && !stoppingToken.IsCancellationRequested)
             {
                 try { await coordinator.ReleaseFocusConnectionAsync(focusConnectionId, stoppingToken); }
@@ -300,6 +306,7 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         if (request.ClientRole == IpcClientRole.Agent &&
             request.Operation is not (
                 IpcOperations.Ping or
+                ApplicationExitIpc.Prepare or ApplicationExitIpc.Cancel or ApplicationExitIpc.Commit or
                 IpcOperations.GetState or
                 IpcOperations.GetFocusFeatureAccess or
                 IpcOperations.SetFocusFeature or
@@ -319,7 +326,7 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         return null;
     }
 
-    private static async Task HandleRequestAsync(
+    private async Task HandleRequestAsync(
         ServiceStateCoordinator coordinator,
         NamedPipeServerStream pipe,
         SemaphoreSlim writeGate,
@@ -328,6 +335,29 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         CancellationToken stoppingToken)
     {
         var validationError = ValidateRequest(request);
+        if (validationError is null && request.Operation is ApplicationExitIpc.Prepare or ApplicationExitIpc.Cancel or ApplicationExitIpc.Commit)
+        {
+            IpcEnvelope exitResponse;
+            var stop = false;
+            if (request.ClientRole != IpcClientRole.Agent || _applicationLifetime is null)
+                exitResponse = IpcEnvelope.CreateFailure(request, new(IpcErrorCode.UnauthorizedClient, "服务退出入口不可用。"));
+            else if (request.Operation == ApplicationExitIpc.Prepare)
+                exitResponse = IpcEnvelope.CreateSuccess(request, await _applicationExit.PrepareAsync(focusConnectionId, stoppingToken));
+            else if (request.Operation == ApplicationExitIpc.Cancel)
+            {
+                await _applicationExit.CancelAsync(focusConnectionId);
+                exitResponse = IpcEnvelope.CreateSuccess(request, new EmptyPayload());
+            }
+            else
+            {
+                stop = await _applicationExit.CommitAsync(focusConnectionId, request.ReadPayload<ApplicationExitCommand>().Ticket);
+                exitResponse = stop ? IpcEnvelope.CreateSuccess(request, new EmptyPayload()) :
+                    IpcEnvelope.CreateFailure(request, new(IpcErrorCode.BusinessRejected, "退出请求已失效，请重试。"));
+            }
+            await WriteSafeAsync(pipe, writeGate, exitResponse, stoppingToken);
+            if (stop) _applicationLifetime!.StopApplication();
+            return;
+        }
         var response = validationError is null
             ? await coordinator.HandleAsync(request, stoppingToken, focusConnectionId)
             : IpcEnvelope.CreateFailure(request, validationError);

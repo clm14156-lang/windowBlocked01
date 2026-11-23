@@ -4,7 +4,7 @@
   UpgradeMarker = 'FOCUSTIME_UPGRADE';
 
 var
-  PreparingStarted, Applied, Committed, InstallFailed, Applying, Upgrade: Boolean;
+  PreparingStarted, Applied, Committed, InstallFailed, Applying, Upgrade, CancelRequested: Boolean;
   LifecycleDetail, PreparedDirectory, PlannedDirectory: String;
   UninstallLock: THandle;
 
@@ -29,15 +29,28 @@ begin
   if Pos(TargetPrefix, Line) = 1 then
     PlannedDirectory := Copy(Line, Length(TargetPrefix) + 1, Length(Line))
   else if Line = UpgradeMarker then Upgrade := True
+  else if (Line = 'FOCUSTIME_SERVICE_COPY') and not CancelRequested then ShowServiceCopyProgress
+  else if (Line = 'FOCUSTIME_SERVICE_REGISTER') and not CancelRequested then ShowServiceRegistrationProgress
+  else if (Line = 'FOCUSTIME_SERVICE_VERIFY') and not CancelRequested then SetInstallStatus('正在检查后台服务...')
   else if Pos(ErrorPrefix, Line) = 1 then
   begin
     Detail := Copy(Line, Length(ErrorPrefix) + 1, Length(Line));
+    MessageText := ErrorDetail(Detail, 'UNINSTALL_SERVICE', 'Windows 服务清理失败。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNINSTALL_STARTUP', '注册表自启动项清理失败。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNINSTALL_FILES', '服务目录中的程序文件清理失败。');
+    if MessageText <> '' then
+    begin
+      if LifecycleDetail <> '' then LifecycleDetail := LifecycleDetail + #13#10#13#10;
+      LifecycleDetail := LifecycleDetail + MessageText;
+      Exit;
+    end;
     MessageText := ErrorDetail(Detail, 'PATH', '请输入本地磁盘下的有效文件夹路径，目录名不能包含保留名称或非法字符。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'VOLUME', '磁盘未就绪，或这是网络映射盘、虚拟盘符。请选择已挂载的本地卷。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'FILESYSTEM', '此文件系统不支持本安装器需要的目录权限。请选择 NTFS 或 ReFS。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'REPARSE', '路径中有符号链接、目录联接点或卷挂载点。请选择实际目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'NOT_DIRECTORY', '此路径中的项目是文件。请选择文件夹。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'ACCESS', 'Windows 拒绝读取或写入目录。请检查目录访问权限。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'DISK_SPACE', '临时文件所在的磁盘空间不足，无法备份当前版本。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNSAFE_PATH', '目录或现有程序文件可由普通用户替换，无法安全地以管理员权限处理这些文件。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'MISSING_PARENT', '系统服务目录的上级目录不存在。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'OCCUPIED_PATH', '实际安装目录已有其他文件。请选择其他目录，或指定一个新的子目录。');
@@ -46,8 +59,10 @@ begin
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'RELOCATION', '覆盖升级需要使用当前安装目录。若要换位置，请先卸载旧版本。当前目录：');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'DOWNGRADE', '已安装更高版本，请使用同版本或更高版本的安装包。当前版本：');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'FOREIGN_SERVICE', '发现不属于本安装的专注时光服务。请先检查现有服务的程序路径：');
-    if Detail = 'FOCUSTIME_CLIENTS_RUNNING' then
-      MessageText := '请先结束专注，并在各个已登录的 Windows 会话中从托盘退出专注时光，再重试。';
+    if Pos('FOCUSTIME_CLIENTS_OTHER_SESSION: ', Detail) = 1 then
+      MessageText := '其他 Windows 会话仍在运行此安装目录的客户端，请在对应会话中退出。' + #13#10 + Detail;
+    if Pos('FOCUSTIME_CLIENTS_RUNNING', Detail) = 1 then
+      MessageText := '客户端尚未完成退出。请确认强制专注已结束且保存成功，再重试。' + #13#10 + Detail;
     if MessageText = '' then MessageText := Detail;
     LifecycleDetail := MessageText;
   end
@@ -67,9 +82,11 @@ begin
     ' -ReleaseVersion {#AppReleaseVersion}';
   if Action = 'Plan' then
     Parameters := Parameters + ' -PayloadManifest ' + AddQuotes(ExpandConstant('{tmp}\FocusTime.ClientFiles.txt'));
+  if Action = 'Prepare' then
+    Parameters := Parameters + ' -TemporaryBytes ' + IntToStr(RequiredOnDrive(
+      InstallDrive(ExpandConstant('{tmp}')), InstallDrive(InstallDirectory)));
   if Action = 'Install' then
-    Parameters := Parameters + ' -ServiceScript ' + AddQuotes(ExpandConstant('{tmp}\Install-FocusAppService.ps1')) +
-      ' -ServiceArchive ' + AddQuotes(ExpandConstant('{tmp}\FocusTime.ServicePayload.zip'));
+    Parameters := Parameters + ' -ServiceScript ' + AddQuotes(ExpandConstant('{tmp}\Install-FocusAppService.ps1'));
   Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Parameters, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @ReadLifecycleOutput);
   Result := Result and (ExitCode = 0);
@@ -104,6 +121,12 @@ begin
     if PlannedDirectory = '' then LifecycleDetail := '安装检查没有返回实际安装目录。'
     else
     begin
+      LifecycleDetail := CheckInstallSpace(PlannedDirectory);
+      if LifecycleDetail <> '' then
+      begin
+        SuppressibleMsgBox('无法开始安装。' + #13#10 + LifecycleDetail, mbError, MB_OK, IDOK);
+        Exit;
+      end;
       if (CompareText(Candidate, PlannedDirectory) <> 0) and not WizardSilent then
         if SuppressibleMsgBox('所选目录已有文件。专注时光将安装到子目录：' + #13#10 + PlannedDirectory,
             mbConfirmation, MB_OKCANCEL, IDOK) <> IDOK then Exit;
@@ -126,44 +149,57 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not DirectoryRedirectionGuardEnabled then
-  begin
-    Result := 'Windows 未能启用目录重定向保护，安装已停止。';
-    Exit;
-  end;
-  PreparedDirectory := ExpandConstant('{app}');
-  if (PlannedDirectory = '') or (CompareText(PreparedDirectory, PlannedDirectory) <> 0) then
-  begin
-    Result := '实际安装目录与已检查的路径不一致。请返回并重新选择目录。';
-    Exit;
-  end;
-  Log('FocusTime client directory: ' + PreparedDirectory);
-  Log('FocusTime service directory: ' + ExpandConstant('{#ServiceDirectory}'));
-
-  LifecycleDetail := PinClientParents(PreparedDirectory, not Upgrade);
-  if (LifecycleDetail = '') and Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
-  if LifecycleDetail = '' then
-  begin
-    PreparingStarted := True;
-    if RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
+  try
+    if not DirectoryRedirectionGuardEnabled then
     begin
-      if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
-      if LifecycleDetail = '' then RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
+      Result := 'Windows 未能启用目录重定向保护，安装已停止。';
+      Exit;
     end;
+    PreparedDirectory := ExpandConstant('{app}');
+    if (PlannedDirectory = '') or (CompareText(PreparedDirectory, PlannedDirectory) <> 0) then
+    begin
+      Result := '实际安装目录与已检查的路径不一致。请返回并重新选择目录。';
+      Exit;
+    end;
+    Log('FocusTime client directory: ' + PreparedDirectory);
+    Log('FocusTime service directory: ' + ExpandConstant('{#ServiceDirectory}'));
+
+    LifecycleDetail := CheckInstallSpace(PreparedDirectory);
+    if LifecycleDetail = '' then LifecycleDetail := PinClientParents(PreparedDirectory, not Upgrade, False);
+    if (LifecycleDetail = '') and Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
+    if LifecycleDetail = '' then
+    begin
+      PreparingStarted := True;
+      if RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
+      begin
+        if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
+        if LifecycleDetail = '' then RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
+      end;
+    end;
+    if LifecycleDetail <> '' then Result := '无法开始安装。' + #13#10 + LifecycleDetail;
+  finally
+    if (Result <> '') and not WizardSilent then InstallingPanel.Hide;
   end;
-  if LifecycleDetail <> '' then Result := '无法开始安装。' + #13#10 + LifecycleDetail;
 end;
 
 procedure InstallService;
 begin
+  if CancelRequested then Abort;
   Applying := True;
-  ShowServiceProgress;
   try
-    ExtractTemporaryFile('FocusTime.ServicePayload.zip');
-    Applied := RunLifecycle('Install', TemporaryLifecycle, PreparedDirectory);
+    try
+      ShowServiceStagingProgress;
+      { Inno extracts into its protected temporary directory before Windows starts the service. }
+      if ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount} then
+        RaiseException('后台服务文件释放不完整。请重新获取安装包。');
+      if not CancelRequested then Applied := RunLifecycle('Install', TemporaryLifecycle, PreparedDirectory);
+    except
+      LifecycleDetail := GetExceptionMessage;
+    end;
   finally
     Applying := False;
   end;
+  if CancelRequested then Abort;
   if not Applied then
   begin
     InstallFailed := True;
@@ -180,17 +216,32 @@ begin
   if (CurStep = ssPostInstall) and Applied then
   begin
     Committed := True;
+    SetInstallStatus('正在完成安装...');
     if not RunLifecycle('Commit', TemporaryLifecycle, PreparedDirectory) then
       SuppressibleMsgBox('已安装。部分旧版文件清理失败。' + #13#10 + LifecycleDetail, mbInformation, MB_OK, IDOK);
+    SetProgress(100);
+  end;
+end;
+
+procedure RequestInstallCancel;
+begin
+  if CancelRequested then Exit;
+  if MsgBox('要取消安装吗？当前步骤结束后，安装程序会恢复安装前的状态。',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+  begin
+    CancelRequested := True;
+    SetInstallStatus('正在等待当前步骤结束，以取消安装...');
   end;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
+  if CurPageID = wpWelcome then Confirm := False;
   if Applying then
   begin
     Cancel := False;
     Confirm := False;
+    RequestInstallCancel;
   end;
 end;
 
@@ -208,9 +259,16 @@ begin
         LifecycleDetail + #13#10 + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
   ReleaseClient;
   ReleaseClientParents(not Committed);
+  if not WizardSilent then
+  begin
+    ReleaseWizardFrame;
+    ReleaseWizardControls;
+  end;
 end;
 
 function InitializeUninstall: Boolean;
+var
+  Code: Cardinal;
 begin
   if not DirectoryRedirectionGuardEnabled then
   begin
@@ -226,13 +284,21 @@ begin
     Exit;
   end;
   PreparedDirectory := ExpandConstant('{app}');
-  LifecycleDetail := PinClientParents(PreparedDirectory, False);
-  if (LifecycleDetail = '') and (DirectoryAttributes(PreparedDirectory) <> $FFFFFFFF) then
-    LifecycleDetail := PinClient(PreparedDirectory);
+  LifecycleDetail := PinClientParents(PreparedDirectory, False, True);
+  if LifecycleDetail = '' then
+  begin
+    if DirectoryAttributes(PreparedDirectory) <> $FFFFFFFF then LifecycleDetail := PinClient(PreparedDirectory)
+    else
+    begin
+      Code := DirectoryErrorCode;
+      if (Code <> 2) and (Code <> 3) then LifecycleDetail := DirectoryError(PreparedDirectory, Code);
+    end;
+  end;
   Result := LifecycleDetail = '';
   if Result then Result := RunLifecycle('CheckUninstall', InstalledLifecycle, PreparedDirectory);
   if not Result then
-    SuppressibleMsgBox('无法卸载专注时光。' + #13#10 + LifecycleDetail, mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('无法卸载专注时光。' + #13#10 + LifecycleDetail + #13#10 +
+      '卸载日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -240,13 +306,15 @@ begin
   if CurUninstallStep = usUninstall then
     if not RunLifecycle('Uninstall', InstalledLifecycle, PreparedDirectory) then
     begin
-      SuppressibleMsgBox('无法停止或移除专注时光服务。' + #13#10 + LifecycleDetail, mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('专注时光卸载未完成。' + #13#10 + LifecycleDetail + #13#10 +
+        '卸载日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
       Abort;
     end;
   if (CurUninstallStep = usPostUninstall) and ClientPinned then
   begin
     ReleaseClient;
-    RemoveDir(PreparedDirectory);
+    if not RemoveDir(PreparedDirectory) and DirExists(PreparedDirectory) then
+      Log('卸载后安装目录仍存在（目录可能含有其他文件或无法移除）：' + PreparedDirectory);
   end;
 end;
 

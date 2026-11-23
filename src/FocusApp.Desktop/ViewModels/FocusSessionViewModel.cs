@@ -380,6 +380,8 @@ public sealed class FocusSessionViewModel : INotifyPropertyChanged
 
     public bool IsFocusing => Stage == FocusFlowStage.Focusing;
 
+    internal void StopTimerForApplicationExit() => _timer.Stop();
+
     public bool ShowEndFocus => IsFocusing && !IsForcedModeActive;
     public bool ShowTaskButton => IsFocusing && HasTarget;
     public bool ShowForceNotice => IsFocusing && IsForcedModeActive;

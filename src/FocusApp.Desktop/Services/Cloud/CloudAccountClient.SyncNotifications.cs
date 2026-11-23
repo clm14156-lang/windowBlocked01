@@ -19,12 +19,18 @@ public sealed partial class CloudAccountClient
         var address = new UriBuilder(new Uri(http.BaseAddress!, "api/v1/sync/notifications?sections=true"));
         address.Scheme = address.Scheme == "https" ? "wss" : "ws";
         using var socket = new ClientWebSocket();
+        socket.Options.CollectHttpResponseDetails = true;
         socket.Options.SetRequestHeader("Authorization", "Bearer " + accessToken);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
         using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             connectTimeout.CancelAfter(TimeSpan.FromSeconds(10));
-            await socket.ConnectAsync(address.Uri, connectTimeout.Token);
+            try { await socket.ConnectAsync(address.Uri, connectTimeout.Token); }
+            catch (WebSocketException) when (socket.HttpStatusCode is System.Net.HttpStatusCode.NotFound
+                or System.Net.HttpStatusCode.MethodNotAllowed or System.Net.HttpStatusCode.NotImplemented)
+            {
+                throw new CloudApiException("sync_notifications_unavailable") { StatusCode = socket.HttpStatusCode };
+            }
         }
 
         var buffer = new byte[32];

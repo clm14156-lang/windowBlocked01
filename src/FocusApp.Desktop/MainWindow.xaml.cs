@@ -34,7 +34,9 @@ public partial class MainWindow : Window
     private bool _isClosing;
     private bool _waitingForLocalRules;
     private bool _finishedLocalRules;
+    private bool _exitRequested;
     internal Func<Task>? FinishLocalRuleWritesAsync { get; set; }
+    internal Func<bool>? KeepInTrayOnClose { get; set; }
     private bool _ruleScrimPressed;
     private FocusFlowStage _lastFocusStage;
     private bool _entranceFromHome;
@@ -138,6 +140,8 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         _hotKeySource = (HwndSource)PresentationSource.FromVisual(this)!;
         _hotKeySource.AddHook(MainWindowHook);
+        if (KeepInTrayOnClose is not null && !DesktopWindowCommands.Register(_hotKeySource.Handle))
+            KeepInTrayOnClose = null;
         NativeMethods.RegisterHotKey(_hotKeySource.Handle, ToastHotKeyId, ModControl, VirtualKeyQ);
 #if DEBUG
         NativeMethods.RegisterHotKey(_hotKeySource.Handle, DebugForcedExitHotKeyId, ModShift, VirtualKeyQ);
@@ -146,6 +150,19 @@ public partial class MainWindow : Window
 
     private IntPtr MainWindowHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (KeepInTrayOnClose is not null && msg == DesktopWindowCommands.Message)
+        {
+            handled = true;
+            if (wParam == DesktopWindowCommands.Activate) RestoreFromFocusFloatingWindow();
+            else if (wParam == DesktopWindowCommands.Exit && !IsForcedExitBlocked())
+            {
+                _exitRequested = true;
+                Dispatcher.BeginInvoke(RequestExit);
+                return 1;
+            }
+            return IntPtr.Zero;
+        }
+
         if (msg == NativeMethods.WmHotKey && wParam.ToInt32() == ToastHotKeyId)
         {
             AutomaticBlockingToastService.Show();
@@ -271,12 +288,32 @@ public partial class MainWindow : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
+    private void RequestExit()
+    {
+        if (IsForcedExitBlocked())
+        {
+            _exitRequested = false;
+            return;
+        }
+        _exitRequested = true;
+        Close();
+    }
+
+    private bool IsForcedExitBlocked() => DataContext is MainWindowViewModel model &&
+        model.HomePage.FocusSession is { IsForcedModeActive: true } session && (session.IsFocusing || session.IsPreparing);
+
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (DataContext is MainWindowViewModel model &&
-            model.HomePage.FocusSession is { IsForcedModeActive: true, IsFocusing: true })
+        if (!e.Cancel && !_exitRequested && KeepInTrayOnClose?.Invoke() == true)
         {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        if (IsForcedExitBlocked())
+        {
+            _exitRequested = false;
             e.Cancel = true;
         }
         if (!e.Cancel && !_finishedLocalRules && FinishLocalRuleWritesAsync is { } finish)
@@ -290,13 +327,21 @@ public partial class MainWindow : Window
     private async Task CloseAfterLocalRulesAsync(Func<Task> finish)
     {
         _waitingForLocalRules = true;
-        try { await finish(); }
-        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException)
-        { DesktopDiagnostics.RecordException("AccessControl.ShutdownRuleWrites", error); }
-        // Leave the current Closing event before requesting the final close.
-        await System.Windows.Threading.Dispatcher.Yield();
-        _finishedLocalRules = true;
-        try { Close(); }
+        try
+        {
+            await finish();
+            // Keep the exit intent during asynchronous saves and the final Closing event.
+            await System.Windows.Threading.Dispatcher.Yield();
+            _finishedLocalRules = true;
+            RequestExit();
+        }
+        catch (Exception error)
+        {
+            _exitRequested = false;
+            DesktopDiagnostics.RecordException("Application.ExitSave", error);
+            MessageBox.Show(this, "退出前保存失败，请重试。\n" + error.Message,
+                "专注时光", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
         finally { _waitingForLocalRules = _finishedLocalRules = false; }
     }
 
@@ -387,6 +432,7 @@ public partial class MainWindow : Window
             Show();
         }
 
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
     }
 
@@ -453,6 +499,7 @@ public partial class MainWindow : Window
         FocusScene.FinishEntrance();
         if (_hotKeySource is not null)
         {
+            if (KeepInTrayOnClose is not null) DesktopWindowCommands.Unregister(_hotKeySource.Handle);
             NativeMethods.UnregisterHotKey(_hotKeySource.Handle, ToastHotKeyId);
 #if DEBUG
             NativeMethods.UnregisterHotKey(_hotKeySource.Handle, DebugForcedExitHotKeyId);

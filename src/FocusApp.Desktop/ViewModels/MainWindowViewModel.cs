@@ -287,6 +287,34 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _cloudConnectionMonitor.Dispose();
     }
 
+    private (bool Automatic, bool Checkpoint)? _exitTimerState;
+
+    internal async Task PrepareForApplicationExitAsync()
+    {
+        _exitTimerState ??= (_automaticBlockingTimer.IsEnabled, _focusCheckpointTimer.IsEnabled);
+        _automaticBlockingTimer.Stop();
+        _focusCheckpointTimer.Stop();
+        await _normalFocusPersistenceGate.WaitAsync();
+        _normalFocusPersistenceGate.Release();
+        await SaveFocusCheckpointAsync();
+    }
+
+    internal void CancelApplicationExit()
+    {
+        if (_exitTimerState is not { } state) return;
+        _exitTimerState = null;
+        if (state.Automatic) _automaticBlockingTimer.Start();
+        if (state.Checkpoint) _focusCheckpointTimer.Start();
+    }
+
+    internal void CompleteApplicationExit()
+    {
+        _focusResultToastTimer.Stop();
+        HomePage.FocusSession.StopTimerForApplicationExit();
+        StopCloudConnectionMonitoring();
+        _exitTimerState = null;
+    }
+
     private void CloudConnection_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         // IsOffline only changes back to false after a failure, so startup does not trigger a second check.

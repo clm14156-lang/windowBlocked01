@@ -77,13 +77,14 @@ begin
   end;
 end;
 
-function PinClientParents(const Path: String; CreateMissing: Boolean): String;
+function PinClientParents(const Path: String; CreateMissing, AllowMissing: Boolean): String;
 var
   Part: String;
   Index, Count: Integer;
   Pin: TDirectoryPin;
   Code: Cardinal;
 begin
+  Result := '';
   Index := 3;
   while Index < Length(Path) do
   begin
@@ -93,6 +94,11 @@ begin
       if Index = 3 then Part := Part + '\';
       Pin.Path := Part;
       Pin.Created := False;
+      if AllowMissing and (DirectoryAttributes(Part) = $FFFFFFFF) then
+      begin
+        Code := DirectoryErrorCode;
+        if (Code = 2) or (Code = 3) then Exit;
+      end;
       if CreateMissing and (DirectoryAttributes(Part) = $FFFFFFFF) then
       begin
         Code := DirectoryErrorCode;

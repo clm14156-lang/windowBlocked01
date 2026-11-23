@@ -11,7 +11,7 @@ param(
     [version]$ReleaseVersion,
     [string]$ServiceScript,
     [string]$PayloadManifest,
-    [string]$ServiceArchive
+    [long]$TemporaryBytes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,9 +37,49 @@ function Get-OwnedService {
 }
 
 function Assert-ClientsClosed {
-    if (Get-Process -Name 'FocusApp.Desktop', 'FocusApp.Agent' -ErrorAction SilentlyContinue) {
-        throw 'FOCUSTIME_CLIENTS_RUNNING'
+    $clients = @(Get-InstalledClientProcesses)
+    if ($clients.Count) {
+        $detail = ($clients | ForEach-Object { "$($_.Name) PID=$($_.ProcessId) Session=$($_.SessionId) Path=$($_.ExecutablePath)" }) -join ' | '
+        throw "FOCUSTIME_CLIENTS_RUNNING: $detail"
     }
+}
+
+function Get-InstalledClientProcesses {
+    foreach ($process in Get-CimInstance Win32_Process -Filter "Name='FocusApp.Desktop.exe' OR Name='FocusApp.Agent.exe'") {
+        if (!$process.ExecutablePath) { throw "FOCUSTIME_ACCESS: Cannot inspect client PID=$($process.ProcessId) Session=$($process.SessionId)." }
+        if ([string]::Equals([IO.Path]::GetDirectoryName($process.ExecutablePath), $installRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            $process
+        }
+    }
+}
+
+function Request-ClientsExit {
+    $clients = @(Get-InstalledClientProcesses)
+    if (!$clients.Count) { return }
+    $session = (Get-Process -Id $PID).SessionId
+    $otherSessions = @($clients | Where-Object SessionId -ne $session)
+    if ($otherSessions.Count) {
+        $detail = ($otherSessions | ForEach-Object { "$($_.Name) PID=$($_.ProcessId) Session=$($_.SessionId) Path=$($_.ExecutablePath)" }) -join ' | '
+        throw "FOCUSTIME_CLIENTS_OTHER_SESSION: $detail"
+    }
+    $agent = Join-Path $installRoot 'FocusApp.Agent.exe'
+    if (![IO.File]::Exists($agent)) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit helper is missing: $agent" }
+    $start = [Diagnostics.ProcessStartInfo]::new($agent, '--exit-for-uninstall')
+    $start.WorkingDirectory = $installRoot
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $helper = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $helper.StandardOutput.ReadToEndAsync()
+        $stderr = $helper.StandardError.ReadToEndAsync()
+        if (!$helper.WaitForExit(35000)) { throw 'FOCUSTIME_CLIENTS_RUNNING: Client shutdown helper has not completed. No processes were terminated.' }
+        $output = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
+        if ($output) { [Console]::WriteLine($output.Trim()) }
+        if ($helper.ExitCode -ne 0) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit request failed ($($helper.ExitCode)). $output" }
+    } finally { $helper.Dispose() }
+    Assert-ClientsClosed
 }
 
 function Stop-OwnedService {
@@ -57,7 +97,9 @@ function Remove-OwnedService {
     if (!(Get-OwnedService)) { return }
     Stop-OwnedService
     & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete $serviceName | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the FocusApp Windows service.' }
+    $code = $LASTEXITCODE
+    if ($code -notin 0, 1060) { throw "sc.exe delete $serviceName failed (Windows error $code)." }
+    if (Get-OwnedService) { throw "$serviceName is still registered after removal." }
 }
 
 function Get-PayloadFiles([string]$Manifest) {
@@ -75,17 +117,42 @@ function Copy-InstallTree([string]$Source, [string]$Destination) {
     if ($LASTEXITCODE -ge 8) { throw "Could not copy recovery files: $Source" }
 }
 
-function Remove-PayloadFiles([string]$Root, [string[]]$Files) {
+function Get-BackupSize([string]$Root) {
+    $directories = [Collections.Generic.Stack[string]]::new()
+    $directories.Push($Root)
+    [long]$bytes = 0
+    while ($directories.Count) {
+        foreach ($file in Get-ChildItem -LiteralPath $directories.Pop() -Force) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($file.PSIsContainer) { $directories.Push($file.FullName) }
+            else { $bytes += $file.Length }
+        }
+    }
+    $bytes
+}
+
+function Remove-PayloadFiles([string]$Root, [string[]]$Files, [Collections.Generic.List[string]]$Failures) {
     $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $Files) {
         $path = Join-Path $Root $file
-        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+        try { [IO.File]::Delete($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+        catch {
+            if ($null -eq $Failures) { throw }
+            $Failures.Add("${path}: $($_.Exception.Message)")
+        }
         $parent = [IO.Path]::GetDirectoryName($path)
         while ($parent -ne $Root -and $parents.Add($parent)) { $parent = [IO.Path]::GetDirectoryName($parent) }
     }
     foreach ($parent in $parents | Sort-Object { $_.Length } -Descending) {
-        if ([IO.Directory]::Exists($parent) -and !(Get-ChildItem -LiteralPath $parent -Force | Select-Object -First 1)) {
-            [IO.Directory]::Delete($parent)
+        try {
+            if (!(Get-ChildItem -LiteralPath $parent -Force | Select-Object -First 1)) {
+                [IO.Directory]::Delete($parent)
+            }
+        } catch [System.Management.Automation.ItemNotFoundException], [IO.DirectoryNotFoundException] { }
+        catch {
+            if ($null -eq $Failures) { throw }
+            $Failures.Add("${parent}: $($_.Exception.Message)")
         }
     }
 }
@@ -101,14 +168,50 @@ function Confirm-ServiceReady {
 
 function Remove-StartupEntries {
     $agent = Join-Path $installRoot 'FocusApp.Agent.exe'
-    foreach ($profile in Get-ChildItem -LiteralPath 'Registry::HKEY_USERS') {
-        if ($profile.PSChildName -notmatch '^S-1-(?:5-21|12-1)-[\d-]+$') { continue }
-        $key = Join-Path $profile.PSPath 'Software\Microsoft\Windows\CurrentVersion\Run'
-        $entry = Get-ItemPropertyValue -LiteralPath $key -Name 'FocusApp' -ErrorAction SilentlyContinue
-        if ($entry -in @(('"' + $agent + '" --autostart'), ('"' + $agent + '"'), $agent)) {
-            Remove-ItemProperty -LiteralPath $key -Name 'FocusApp'
+    $commands = @('"' + $agent + '" --autostart'; '"' + $agent + '"'; $agent)
+    $users = [Microsoft.Win32.Registry]::Users
+    $failures = [Collections.Generic.List[string]]::new()
+    foreach ($sid in $users.GetSubKeyNames()) {
+        if ($sid -notmatch '^S-1-(?:5-21|12-1)-[\d-]+$') { continue }
+        $path = "$sid\Software\Microsoft\Windows\CurrentVersion\Run"
+        try {
+            $key = $users.OpenSubKey($path, $false)
+            if ($null -eq $key) { continue }
+            try { $entry = $key.GetValue('FocusApp', $null) }
+            finally { $key.Dispose() }
+            if ($entry -isnot [string] -or $entry -notin $commands) { continue }
+
+            $key = $users.OpenSubKey($path, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+                [Security.AccessControl.RegistryRights]'QueryValues, SetValue')
+            if ($null -eq $key) { continue }
+            try {
+                # The value may have been removed or changed since opening the read-only key.
+                $entry = $key.GetValue('FocusApp', $null)
+                if ($entry -is [string] -and $entry -in $commands) {
+                    $key.DeleteValue('FocusApp', $false)
+                    $entry = $key.GetValue('FocusApp', $null)
+                    if ($entry -is [string] -and $entry -in $commands) { throw 'The startup value remains after removal.' }
+                }
+            } finally { $key.Dispose() }
+        } catch {
+            $failures.Add("HKEY_USERS\$path [FocusApp]: $($_.Exception.Message)")
         }
     }
+    if ($failures.Count) { throw ($failures -join ' | ') }
+}
+
+function Remove-UninstallServiceFiles {
+    if (!(Test-FocusAppDirectoryPath $serviceRoot)) { return }
+    Assert-FocusAppInstallDirectory $serviceRoot
+    $manifest = Join-Path $serviceRoot $manifestName
+    try { $files = @(Get-PayloadFiles $manifest) }
+    catch [System.Management.Automation.ItemNotFoundException], [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return }
+
+    $failures = [Collections.Generic.List[string]]::new()
+    Remove-PayloadFiles $serviceRoot $files $failures
+    if ($failures.Count) { throw ($failures -join ' | ') }
+    # Keep the manifest available for retry until all listed resources have been removed.
+    [IO.File]::Delete($manifest)
 }
 
 function Assert-InstallPathLength([string]$Root, [string]$Manifest) {
@@ -207,6 +310,12 @@ try {
             $previousFiles = @()
             $previousServiceFiles = @()
             if ($upgrade) {
+                $backupBytes = Get-BackupSize $installRoot
+                if ($serviceDirectoryExists) { $backupBytes += Get-BackupSize $serviceRoot }
+                $temporaryDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($TransactionDirectory))
+                if ($temporaryDrive.AvailableFreeSpace -lt ($TemporaryBytes + $backupBytes)) {
+                    throw "FOCUSTIME_DISK_SPACE: $($temporaryDrive.Name)"
+                }
                 $previousFiles = @(Get-PayloadFiles $clientManifest)
                 Copy-InstallTree $installRoot $clientBackup
                 if ($serviceDirectoryExists) {
@@ -253,10 +362,11 @@ try {
             Assert-FocusAppInstallDirectory $installRoot -Client
             Assert-FocusAppInstallDirectory $serviceRoot
             try {
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                [IO.Compression.ZipFile]::ExtractToDirectory($ServiceArchive, $stagedService)
+                [Console]::WriteLine('FOCUSTIME_SERVICE_COPY')
                 Copy-InstallTree $stagedService $serviceRoot
+                [Console]::WriteLine('FOCUSTIME_SERVICE_REGISTER')
                 & $ServiceScript -InstallDirectory $serviceRoot -PreviousBinaryPath $legacyServicePath
+                [Console]::WriteLine('FOCUSTIME_SERVICE_VERIFY')
                 Confirm-ServiceReady
             } catch {
                 $failure = $_
@@ -320,17 +430,32 @@ try {
         'CheckUninstall' {
             Assert-FocusAppInstallDirectory $serviceRoot
             if (Test-FocusAppDirectoryPath $installRoot) { Assert-FocusAppInstallDirectory $installRoot -Client }
-            Assert-ClientsClosed
-            $null = Get-OwnedService
+            Request-ClientsExit
         }
         'Uninstall' {
-            Assert-FocusAppInstallDirectory $serviceRoot
-            Remove-OwnedService
-            Remove-StartupEntries
-            $serviceManifest = Join-Path $serviceRoot $manifestName
-            if ([IO.File]::Exists($serviceManifest)) {
-                Remove-PayloadFiles $serviceRoot (@(Get-PayloadFiles $serviceManifest) + $manifestName)
+            Assert-ClientsClosed
+            $serviceRemoved = $false
+            $failed = $false
+            try {
+                Remove-OwnedService
+                $serviceRemoved = $true
+            } catch {
+                $failed = $true
+                [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_SERVICE: ' + $_.Exception.Message)
             }
+            try { Remove-StartupEntries }
+            catch {
+                $failed = $true
+                [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_STARTUP: ' + $_.Exception.Message)
+            }
+            if ($serviceRemoved) {
+                try { Remove-UninstallServiceFiles }
+                catch {
+                    $failed = $true
+                    [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_FILES: ' + $_.Exception.Message)
+                }
+            }
+            if ($failed) { exit 1 }
         }
     }
 } catch [UnauthorizedAccessException] {

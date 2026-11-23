@@ -70,27 +70,29 @@ public partial class StatisticsDashboard : UserControl
     private void FocusChart_HoverChanged(object? sender, EventArgs e)
     {
         if (FocusChart.ActiveBar is not { } bar) { CloseTip(); return; }
-        SetWeeklyTipLayout(bar.IsWeekBucket);
+        SetTipLayout(bar.IsWeekBucket);
         TipTitle.Text = bar.IsWeekBucket ? bar.TooltipDate.Replace("年 第", "年第", StringComparison.Ordinal) : bar.TooltipDate;
         TipDateRange.Text = bar.TooltipDateRange;
         TipDateRange.Visibility = bar.IsWeekBucket ? Visibility.Visible : Visibility.Collapsed;
         TipDuration.Text = bar.DurationDisplay;
-        TipPercentage.Visibility = Visibility.Collapsed;
         ShowTip(FocusChart.TranslatePoint(FocusChart.HoverAnchor, DashboardRoot));
     }
-    private void SetWeeklyTipLayout(bool weekly, bool showMarker = false)
+    private void SetTipLayout(bool weekly, bool distribution = false)
     {
         OverviewTipSurface.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipSurfaceStyle" : "ChartPoptipSurfaceStyle");
         TipContent.Margin = weekly ? new Thickness(4, 2, 4, 2) : new Thickness(0);
         TipHeading.Orientation = weekly ? Orientation.Horizontal : Orientation.Vertical;
-        TipTitle.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipHeaderTextStyle" : "ChartPoptipSecondaryTextStyle");
+        TipTitle.SetResourceReference(StyleProperty, distribution ? "DistributionPoptipTitleTextStyle" :
+            weekly ? "WeeklyChartPoptipHeaderTextStyle" : "ChartPoptipSecondaryTextStyle");
+        TipTitle.TextTrimming = distribution ? TextTrimming.CharacterEllipsis : TextTrimming.None;
         TipDateSeparator.Visibility = weekly ? Visibility.Visible : Visibility.Collapsed;
         TipDateRange.Margin = weekly ? new Thickness(0) : new Thickness(0, 4, 0, 0);
         TipDateRange.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipHeaderTextStyle" : "ChartPoptipSecondaryTextStyle");
-        TipMarker.Visibility = showMarker ? Visibility.Visible : Visibility.Collapsed;
-        TipMarkerColumn.Width = TipMarkerGapColumn.Width = new GridLength(showMarker ? 10 : 0);
-        TipDurationText.TextAlignment = weekly || showMarker ? TextAlignment.Left : TextAlignment.Right;
-        TipDurationLabel.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipBodyTextStyle" : "ChartPoptipBodyTextStyle");
+        TipMarker.Visibility = TipPercentage.Visibility = TipDivider.Visibility = distribution ? Visibility.Visible : Visibility.Collapsed;
+        TipDurationRow.Margin = new Thickness(0, distribution ? 8 : 10, 0, 0);
+        TipDurationText.TextAlignment = weekly ? TextAlignment.Left : TextAlignment.Right;
+        TipDurationLabel.SetResourceReference(StyleProperty, distribution ? "ChartPoptipSecondaryTextStyle" :
+            weekly ? "WeeklyChartPoptipBodyTextStyle" : "ChartPoptipBodyTextStyle");
         TipDurationText.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipBodyTextStyle" : "ChartPoptipDurationTextStyle");
         TipDuration.SetResourceReference(StyleProperty, weekly ? "WeeklyChartPoptipValueStyle" : "ChartPoptipValueStyle");
     }
@@ -121,14 +123,12 @@ public partial class StatisticsDashboard : UserControl
     private void UpdateDistributionTip()
     {
         if (_model?.ActiveDistribution is not { } item || !IsVisible || FocusChart.IsMouseOver && FocusChart.HoveredBar is null) { CloseTip(); return; }
-        SetWeeklyTipLayout(false, showMarker: true);
+        SetTipLayout(false, distribution: true);
         TipTitle.Text = item.TargetName;
-        TipTitle.SetResourceReference(StyleProperty, "ChartPoptipTitleTextStyle");
         TipDateRange.Visibility = Visibility.Collapsed;
         TipDuration.Text = item.DurationDisplay;
         TipMarker.Fill = item.Color;
-        TipPercentage.Text = $"占比  {item.PercentageDisplay}";
-        TipPercentage.Visibility = Visibility.Visible;
+        TipPercentage.Text = item.PercentageDisplay;
         var point = _hoveredRow is { IsVisible: true } row && ReferenceEquals(row.DataContext, item)
             ? row.TranslatePoint(new Point(row.ActualWidth / 2, 0), DashboardRoot)
             : DistributionChart.TranslatePoint(DistributionChart.AnchorFor(item), DashboardRoot);

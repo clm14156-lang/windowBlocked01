@@ -120,9 +120,11 @@ public partial class App : Application
         MainWindow = new MainWindow
         {
             DataContext = mainViewModel,
-            FinishLocalRuleWritesAsync = () => _accessControlBridge.PersistRulesNowAsync()
+            FinishLocalRuleWritesAsync = PrepareExitAsync,
+            KeepInTrayOnClose = TrayAgentLauncher.EnsureRunning
         };
         MainWindow.Show();
+        TrayAgentLauncher.EnsureRunning();
 
         // Let WPF render the first frame before opening the pipe and applying
         // the initial snapshot. This keeps cold-start input and animations
@@ -147,7 +149,8 @@ public partial class App : Application
         _accessControlBridge?.Dispose();
         if (_serviceConnection is not null)
         {
-            _serviceConnection.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            // The normal close path drains this while the dispatcher is still running.
+            Task.Run(async () => await _serviceConnection.DisposeAsync()).GetAwaiter().GetResult();
         }
 
         if (_ownsSingleInstanceMutex)
@@ -162,6 +165,26 @@ public partial class App : Application
         DispatcherUnhandledException -= App_DispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException -= AppDomain_UnhandledException;
         TaskScheduler.UnobservedTaskException -= TaskScheduler_UnobservedTaskException;
+    }
+
+    private async Task PrepareExitAsync()
+    {
+        try
+        {
+            if (_mainViewModel is not null) await _mainViewModel.PrepareForApplicationExitAsync();
+            if (_focusSessionBridge is not null) await _focusSessionBridge.FinishPendingTasksAsync();
+            if (_accessControlBridge is not null) await _accessControlBridge.PersistRulesNowAsync();
+            _mainViewModel?.RecordRecovery?.CompletePendingDiskWrite();
+        }
+        catch
+        {
+            _mainViewModel?.CancelApplicationExit();
+            throw;
+        }
+        _mainViewModel?.CompleteApplicationExit();
+        _focusSessionBridge?.Dispose();
+        _accessControlBridge?.Dispose();
+        if (_serviceConnection is not null) await _serviceConnection.DisposeAsync();
     }
 
     private void ServiceConnection_AccessBlocked(object? sender, AccessBlockedEvent e)

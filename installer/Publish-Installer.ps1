@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '0.1.3',
@@ -42,6 +42,12 @@ function Reset-OutputDirectory([string]$Path) {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
+}
+
+function Get-InnoFileEntry([string]$Source, [string]$Destination, [string]$RelativePath, [string]$Flags) {
+    $subdirectory = [IO.Path]::GetDirectoryName($RelativePath)
+    if ($subdirectory) { $Destination = Join-Path $Destination $subdirectory.Replace('{', '{{') }
+    'Source: "{0}"; DestDir: "{1}"; Flags: {2}' -f $Source, $Destination, $Flags
 }
 
 New-Item -ItemType Directory -Path $distribution -Force | Out-Null
@@ -95,22 +101,9 @@ foreach ($required in 'FocusApp.Service.exe', 'hostfxr.dll', 'coreclr.dll', 'e_s
 # Elevated maintenance always runs from the protected service directory or the packaged installer.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'InstallerLifecycle.ps1'), (Join-Path $PSScriptRoot 'Launch-FocusApp.ps1'),
     (Join-Path $repository 'scripts\FocusAppInstallDirectory.ps1') -Destination $installerHelpers
-$logo = Join-Path $repository 'src\FocusApp.Desktop\Assets\Icons\Common\clock_icon.png'
+$logo = Join-Path $repository 'src\FocusApp.Desktop\Assets\Icons\Common\logo01.png'
 $icon = Join-Path $payload 'FocusTime.ico'
-# The existing artwork is a 256 × 256 PNG. Windows ICO supports a PNG image as its payload.
-$png = [IO.File]::ReadAllBytes($logo)
-$writer = [IO.BinaryWriter]::new([IO.File]::Create($icon))
-try {
-    $writer.Write([uint16]0)
-    $writer.Write([uint16]1)
-    $writer.Write([uint16]1)
-    $writer.Write([byte[]]@(0, 0, 0, 0))
-    $writer.Write([uint16]1)
-    $writer.Write([uint16]32)
-    $writer.Write([uint32]$png.Length)
-    $writer.Write([uint32]22)
-    $writer.Write([byte[]]$png)
-} finally { $writer.Dispose() }
+Copy-Item -LiteralPath ([IO.Path]::ChangeExtension($logo, '.ico')) -Destination $icon
 $releaseFile = 'FocusTime.ReleaseVersion.txt'
 Set-Content -LiteralPath (Join-Path $payload $releaseFile) -Value $Version -Encoding ASCII
 $installedFiles = @($merged.Keys) + @($releaseFile, 'FocusTime.ico')
@@ -124,13 +117,36 @@ $manifest = 'FocusTime.InstallManifest.txt'
 Set-Content -LiteralPath (Join-Path $payload $manifest) -Value ($installedFiles | Sort-Object) -Encoding UTF8
 $serviceFiles = Get-ChildItem -LiteralPath $servicePayload -Recurse -File | ForEach-Object { $_.FullName.Substring($servicePayload.Length + 1) }
 Set-Content -LiteralPath (Join-Path $servicePayload $manifest) -Value ($serviceFiles | Sort-Object) -Encoding UTF8
-$serviceArchive = Join-Path $work 'FocusTime.ServicePayload.zip'
-if (Test-Path -LiteralPath $serviceArchive) { Remove-Item -LiteralPath $serviceArchive }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($servicePayload, $serviceArchive)
 
+# Inno Setup stores entries with the same source path once, even with different destinations.
+$payloadEntries = Join-Path $work 'PayloadFiles.iss'
+$shared = [Collections.Generic.List[string]]::new()
+$serviceEntries = foreach ($relative in @($serviceFiles | Sort-Object) + @($manifest)) {
+    $source = Get-Item -LiteralPath (Join-Path $servicePayload $relative)
+    $clientFile = Get-Item -LiteralPath (Join-Path $payload $relative) -ErrorAction SilentlyContinue
+    if ($clientFile -and !$clientFile.PSIsContainer -and $clientFile.Length -eq $source.Length -and
+        (Get-FileHash -LiteralPath $source.FullName -Algorithm SHA256).Hash -eq
+        (Get-FileHash -LiteralPath $clientFile.FullName -Algorithm SHA256).Hash) {
+        $source = $clientFile
+        $shared.Add($relative)
+    }
+    Get-InnoFileEntry $source.FullName '{tmp}\FocusTimeTransaction\service-staging' $relative 'dontcopy noencryption'
+}
+
+# Read shared files in the same order for both destinations to avoid seeking backwards in the solid stream.
+$clientOnly = @($installedFiles + $manifest | Where-Object { $_ -notin $shared } | Sort-Object)
+$clientEntries = foreach ($relative in @($shared.ToArray()) + $clientOnly) {
+    Get-InnoFileEntry (Join-Path $payload $relative) '{app}' $relative 'ignoreversion'
+}
+Set-Content -LiteralPath $payloadEntries -Value ($serviceEntries + $clientEntries) -Encoding UTF8
+Write-Output "Inno Setup service files: $($serviceEntries.Count), including $($shared.Count) shared with the client by SHA-256."
+
+$clientBytes = (Get-ChildItem -LiteralPath $payload -Recurse -File | Measure-Object -Property Length -Sum).Sum
+$serviceBytes = (Get-ChildItem -LiteralPath $servicePayload -Recurse -File | Measure-Object -Property Length -Sum).Sum
+$helperBytes = (Get-ChildItem -LiteralPath $installerHelpers -Filter '*.ps1' -File | Measure-Object -Property Length -Sum).Sum
 $script = Join-Path $PSScriptRoot 'FocusTimeSetup.iss'
-& $InnoCompiler /Q "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DServiceArchive=$serviceArchive" "/DDistributionDir=$distribution" `
+& $InnoCompiler /Q "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DPayloadFileEntries=$payloadEntries" "/DServiceFileCount=$($serviceEntries.Count)" "/DDistributionDir=$distribution" `
+    "/DClientBytes=$clientBytes" "/DServiceBytes=$serviceBytes" "/DHelperBytes=$helperBytes" `
     "/DAppLogo=$logo" "/DAppIcon=$icon" "/DRegisterServiceScript=$(Join-Path $repository 'scripts\Install-FocusAppService.ps1')" $script
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 

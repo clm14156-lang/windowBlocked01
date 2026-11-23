@@ -27,7 +27,7 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
     {
         var installedApiAddress = System.IO.Path.Combine(AppContext.BaseDirectory, "FocusTime.ApiBaseUrl.txt");
         var configured = Environment.GetEnvironmentVariable("FOCUSTIME_API_BASE_URL") ??
-            (System.IO.File.Exists(installedApiAddress) ? System.IO.File.ReadAllText(installedApiAddress).Trim() : "http://localhost:5082/");
+            (System.IO.File.Exists(installedApiAddress) ? System.IO.File.ReadAllText(installedApiAddress).Trim() : "http://127.0.0.1:5080/");
         if (!Uri.TryCreate(configured, UriKind.Absolute, out var uri) ||
             (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)) ||
             !string.IsNullOrEmpty(uri.UserInfo) || uri.Query.Length > 0 || uri.Fragment.Length > 0)

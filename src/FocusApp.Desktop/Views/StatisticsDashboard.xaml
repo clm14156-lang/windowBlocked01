@@ -148,7 +148,7 @@
                 <Border x:Name="OverviewDistributionCard" Grid.Row="6" Style="{StaticResource OverviewCard}" Padding="16,14,16,12">
                     <Grid><Grid.RowDefinitions><RowDefinition Height="22"/><RowDefinition/></Grid.RowDefinitions><TextBlock Text="时间分布" Style="{StaticResource OverviewHeading}"/>
                         <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="246"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                            <Grid x:Name="DistributionRingRegion" Width="216" Height="194" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid x:Name="DistributionRingRegion" MaxWidth="216" MaxHeight="194">
                                 <views:FocusDistributionChart x:Name="DistributionChart" Model="{Binding}" AutomationProperties.Name="目标时间分布环形图"/>
                                 <StackPanel x:Name="DistributionCenter" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                                     <Viewbox MaxWidth="96" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center">
@@ -204,18 +204,22 @@
         <Popup x:Name="OverviewTip" AllowsTransparency="True" Focusable="False" IsHitTestVisible="False" Placement="Relative" PlacementTarget="{Binding ElementName=DashboardRoot}" PopupAnimation="Fade" Opened="OverviewTip_Opened" Closed="OverviewTip_Closed">
             <views:PoptipChrome x:Name="OverviewTipSurface" Style="{StaticResource ChartPoptipSurfaceStyle}" IsHitTestVisible="False">
                 <StackPanel x:Name="TipContent">
-                    <StackPanel x:Name="TipHeading">
-                        <TextBlock x:Name="TipTitle" Style="{StaticResource ChartPoptipSecondaryTextStyle}"/>
-                        <TextBlock x:Name="TipDateSeparator" Text="·" Margin="6,0" Style="{StaticResource WeeklyChartPoptipHeaderTextStyle}" Visibility="Collapsed"/>
-                        <TextBlock x:Name="TipDateRange" Margin="0,4,0,0" Style="{StaticResource ChartPoptipSecondaryTextStyle}" Visibility="Collapsed"/>
-                    </StackPanel>
-                    <Grid Margin="0,10,0,0">
-                        <Grid.ColumnDefinitions><ColumnDefinition x:Name="TipMarkerColumn" Width="0"/><ColumnDefinition x:Name="TipMarkerGapColumn" Width="0"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                        <Ellipse x:Name="TipMarker" Width="10" Height="10" Visibility="Collapsed" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="TipDurationLabel" Grid.Column="2" Text="专注时长" Style="{StaticResource ChartPoptipBodyTextStyle}"/>
-                        <TextBlock x:Name="TipDurationText" Grid.Column="4" TextAlignment="Right" Style="{StaticResource ChartPoptipDurationTextStyle}"><Run x:Name="TipDuration" Style="{StaticResource ChartPoptipValueStyle}"/></TextBlock>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Ellipse x:Name="TipMarker" Width="10" Height="10" Margin="0,0,8,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        <StackPanel x:Name="TipHeading" Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="TipTitle" Style="{StaticResource ChartPoptipSecondaryTextStyle}"/>
+                            <TextBlock x:Name="TipDateSeparator" Text="·" Margin="6,0" Style="{StaticResource WeeklyChartPoptipHeaderTextStyle}" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TipDateRange" Margin="0,4,0,0" Style="{StaticResource ChartPoptipSecondaryTextStyle}" Visibility="Collapsed"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TipPercentage" Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" Style="{StaticResource ChartPoptipHeadingTextStyle}"/>
                     </Grid>
-                    <TextBlock x:Name="TipPercentage" Margin="0,8,0,0" Style="{StaticResource ChartPoptipPercentageTextStyle}"/>
+                    <Border x:Name="TipDivider" Height="1" Margin="0,8,0,0" Background="{StaticResource ChartPoptipBorderBrush}" Visibility="Collapsed"/>
+                    <Grid x:Name="TipDurationRow" Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="TipDurationLabel" Text="专注时长" Style="{StaticResource ChartPoptipBodyTextStyle}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TipDurationText" Grid.Column="2" TextAlignment="Right" Style="{StaticResource ChartPoptipDurationTextStyle}"><Run x:Name="TipDuration" Style="{StaticResource ChartPoptipValueStyle}"/></TextBlock>
+                    </Grid>
                 </StackPanel>
             </views:PoptipChrome>
         </Popup>

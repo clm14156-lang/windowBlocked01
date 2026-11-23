@@ -12,8 +12,10 @@ public sealed partial class FocusUploadCoordinator
     private bool websiteServerConfirmed;
     private int retrySections;
     private SyncSections retryAfterFailure => (SyncSections)Volatile.Read(ref retrySections);
-    private int focusRetryDelayStep;
-    private int websiteRetryDelayStep;
+    private readonly CloudRetryBackoff focusRetry = new(TimeSpan.FromSeconds(15));
+    private readonly CloudRetryBackoff websiteRetry = new(TimeSpan.FromSeconds(15));
+    private bool focusEndpointUnavailable;
+    private bool websiteEndpointUnavailable;
     private string? recordDisplayError;
     private string? websiteDisplayError;
     private DateTimeOffset? lastSuccessfulSync;
@@ -51,13 +53,20 @@ public sealed partial class FocusUploadCoordinator
     {
         recordServerConfirmed = websiteServerConfirmed = false;
         Interlocked.Exchange(ref retrySections, 0);
-        focusRetryDelayStep = websiteRetryDelayStep = 0;
+        focusRetry.Reset();
+        websiteRetry.Reset();
+        focusEndpointUnavailable = websiteEndpointUnavailable = false;
         recordDisplayError = websiteDisplayError = null;
         lastSuccessfulSync = lastSyncAttempt = null;
     }
     private void BeginPresentationAttempt(SyncSections sections)
     {
-        if (sections.HasFlag(SyncSections.Focus)) recordDisplayError = null;
+        if (sections.HasFlag(SyncSections.Focus))
+        {
+            recordDisplayError = null;
+            focusEndpointUnavailable = false;
+        }
+        if (sections.HasFlag(SyncSections.Websites)) websiteEndpointUnavailable = false;
         Interlocked.And(ref retrySections, ~(int)sections);
         lastSyncAttempt = DateTimeOffset.UtcNow;
     }
@@ -79,16 +88,35 @@ public sealed partial class FocusUploadCoordinator
 
     private void ScheduleFailureRetry(SyncSections section)
     {
-        ref var step = ref (section == SyncSections.Focus ? ref focusRetryDelayStep : ref websiteRetryDelayStep);
+        var backoff = section == SyncSections.Focus ? focusRetry : websiteRetry;
         if (!retryAfterFailure.HasFlag(section))
         {
-            step = 0;
+            backoff.Reset();
             return;
         }
+        var unavailable = section == SyncSections.Focus ? focusEndpointUnavailable : websiteEndpointUnavailable;
+        TimeSpan delay;
+        if ((section == SyncSections.Focus ? recordDisplayError : websiteDisplayError) is null)
+        {
+            // Newly queued records can arrive during a successful pull. They
+            // need another pass immediately, not an error cooldown.
+            backoff.Reset();
+            delay = TimeSpan.FromSeconds(15 * (0.8 + Random.Shared.NextDouble() * 0.4));
+        }
+        else delay = backoff.ScheduleFailure(unavailable);
         if (connectionMonitor is { IsOffline: true } || !service.IsConnected) return;
-        var seconds = Math.Min(300, 15 * (1 << step));
-        step = Math.Min(5, step + 1);
-        RequestSync(sections: section, delay: TimeSpan.FromSeconds(seconds * (0.8 + Random.Shared.NextDouble() * 0.4)));
+        RequestSync(sections: section, delay: delay);
+    }
+
+    private void ObserveSyncFailure(SyncSections section, Exception error)
+    {
+        if (!IsTransientSyncError(error)) return;
+        if (CloudRetryBackoff.IsEndpointUnavailable(error))
+        {
+            if (section == SyncSections.Focus) focusEndpointUnavailable = true;
+            else websiteEndpointUnavailable = true;
+        }
+        MarkRetry(section);
     }
 
     private static string SyncErrorCode(Exception error) => error switch
@@ -98,7 +126,7 @@ public sealed partial class FocusUploadCoordinator
         _ => "network_unavailable"
     };
 
-    private static bool IsTransientSyncError(Exception error) => error switch
+    private static bool IsTransientSyncError(Exception error) => CloudRetryBackoff.IsEndpointUnavailable(error) || error switch
     {
         CloudApiException api => api.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError ||
             api.Code is "server_error" or "rate_limit_exceeded" or "network_unavailable" or "invalid_sync_response",

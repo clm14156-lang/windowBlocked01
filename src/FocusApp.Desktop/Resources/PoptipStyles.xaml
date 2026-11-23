@@ -63,7 +63,11 @@
         <Setter Property="LineHeight" Value="22" />
     </Style>
     <Style x:Key="ChartPoptipHeadingTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ChartPoptipTitleTextStyle}">
-        <Setter Property="FontWeight" Value="{DynamicResource FontWeightSemiBold}" />
+        <Setter Property="FontWeight" Value="{DynamicResource FontWeightRegular}" />
+    </Style>
+    <Style x:Key="DistributionPoptipTitleTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ChartPoptipTitleTextStyle}">
+        <Setter Property="FontWeight" Value="{DynamicResource FontWeightRegular}" />
+        <Setter Property="Foreground" Value="#000000" />
     </Style>
     <Style x:Key="ChartPoptipBodyTextStyle" TargetType="TextBlock" BasedOn="{StaticResource ChartPoptipSecondaryTextStyle}">
         <Setter Property="Foreground" Value="{StaticResource ChartPoptipBodyBrush}" />

@@ -34,6 +34,8 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
         null,
         null);
     private CancellationTokenSource? _expirationCancellation;
+    private readonly ConcurrentDictionary<Task, byte> _expirationTasks = new();
+    private int disposeStarted;
     private CancellationTokenSource? _focusLifecycleCancellation;
     private Task? _focusLifecycleTask;
     private FocusRuntimeStatusDto _focusRuntimeStatus = new(
@@ -130,6 +132,8 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
                 await accountRequests.WaitAsync(cancellationToken);
                 accountGateHeld = true;
             }
+            if (applicationExitPrepared && request.Operation == FocusSyncIpc.Bind)
+                throw new ServiceBusinessException("程序正在退出，请稍后重新启动。");
             if (openAccountStore is not null && desktopAccountRequest)
             {
                 if (request.Operation == FocusSyncIpc.Bind)
@@ -628,7 +632,9 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref disposeStarted, 1) != 0) return;
         _expirationCancellation?.Cancel();
+        await Task.WhenAll(_expirationTasks.Keys);
         _expirationCancellation?.Dispose();
         _focusLifecycleCancellation?.Cancel();
         if (_focusLifecycleTask is not null)
@@ -672,6 +678,8 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
         {
             var snapshot = await _store.LoadAsync(cancellationToken);
             LogStrong("LoadState", startedAt);
+            if (applicationExitPrepared)
+                throw new ServiceBusinessException("程序正在退出，不能开始强制专注。");
             await DemandMembershipAsync("forced_mode", cancellationToken);
             if (openAccountStore is not null)
                 await ValidateTargetAsync(command.TargetId, command.CompletedTasks.Select(task => task.TaskId), cancellationToken);
@@ -1646,7 +1654,10 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
         CancelExpiration();
         var cancellation = new CancellationTokenSource();
         _expirationCancellation = cancellation;
-        _ = ExpireAsync(expiresAtUtc, cancellation.Token);
+        var task = ExpireAsync(expiresAtUtc, cancellation.Token);
+        _expirationTasks.TryAdd(task, 0);
+        _ = task.ContinueWith(completed => _expirationTasks.TryRemove(completed, out _),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private async Task ExpireAsync(DateTimeOffset expiresAtUtc, CancellationToken cancellationToken)
@@ -1654,7 +1665,7 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
         try
         {
             await DelayUntilAsync(expiresAtUtc, cancellationToken);
-            await DeactivateAccessControlCoreAsync(CancellationToken.None);
+            await DeactivateAccessControlCoreAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

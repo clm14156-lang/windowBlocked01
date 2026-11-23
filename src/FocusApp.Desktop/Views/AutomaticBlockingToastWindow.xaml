@@ -1,4 +1,4 @@
-<Window x:Class="FocusApp.Desktop.Views.AutomaticBlockingToastWindow"
+﻿<Window x:Class="FocusApp.Desktop.Views.AutomaticBlockingToastWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="400"
@@ -112,7 +112,7 @@
                        Height="28"
                        HorizontalAlignment="Left"
                        VerticalAlignment="Center"
-                       Source="/FocusApp.Desktop;component/Assets/Icons/Common/shiguang_logo.png"
+                       Source="/FocusApp.Desktop;component/Assets/Icons/Common/logo01.png"
                        Stretch="Uniform" />
 
                 <TextBlock Grid.Column="2"

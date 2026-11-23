@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
@@ -14,6 +15,7 @@ public partial class TrayPopupWindow : Window
     private readonly Action _exit;
     private readonly DispatcherTimer _accessTimer;
     private bool _saving;
+    private bool _closing;
 
     public TrayPopupWindow(TrayStateClient stateClient, Action openDesktop, Action exit)
     {
@@ -21,7 +23,7 @@ public partial class TrayPopupWindow : Window
         _stateClient = stateClient;
         _openDesktop = openDesktop;
         _exit = exit;
-        Deactivated += (_, _) => Close();
+        Deactivated += (_, _) => Dismiss();
 
         _accessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _accessTimer.Tick += async (_, _) =>
@@ -32,6 +34,22 @@ public partial class TrayPopupWindow : Window
         };
         Loaded += (_, _) => _accessTimer.Start();
         Closed += (_, _) => _accessTimer.Stop();
+    }
+
+    internal void Dismiss()
+    {
+        if (_closing) return;
+        // Closing an active menu can synchronously raise Deactivated. Mark the
+        // close before entering WPF so that callback cannot close it again.
+        _closing = true;
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        _closing = true;
+        base.OnClosing(e);
+        if (e.Cancel) _closing = false;
     }
 
     public void ApplyState()

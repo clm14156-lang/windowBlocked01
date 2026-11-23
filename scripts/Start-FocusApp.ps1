@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Debug',
-    [string]$ApiBaseUrl = 'http://localhost:5082/'
+    [string]$ApiBaseUrl = 'http://127.0.0.1:5080/'
 )
 
 $apiUri = $null

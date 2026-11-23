@@ -60,7 +60,11 @@ public sealed partial class NamedPipeIpcClient : IAsyncDisposable
             }
 
             _readerCancellation = new CancellationTokenSource();
-            _readerTask = ReadLoopAsync(_pipe, _readerCancellation.Token);
+            var connectedPipe = _pipe;
+            var readerToken = _readerCancellation.Token;
+            // The receive loop outlives UI windows. Its cancellation must not depend
+            // on a dispatcher that may already be shutting down.
+            _readerTask = Task.Run(() => ReadLoopAsync(connectedPipe, readerToken));
         }
         finally
         {

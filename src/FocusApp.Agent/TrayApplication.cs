@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -17,28 +18,29 @@ internal sealed class TrayApplication : IDisposable
     private readonly DesktopProcessLauncher _desktopLauncher;
     private TrayPopupWindow? _popup;
     private bool _popupOpening;
+    private bool _exiting;
     private bool _disposed;
 
-    public TrayApplication(DesktopProcessLauncher desktopLauncher, Dispatcher dispatcher)
+    public TrayApplication(DesktopProcessLauncher desktopLauncher, Dispatcher dispatcher, TrayStateClient? stateClient = null)
     {
         _desktopLauncher = desktopLauncher;
         _dispatcher = dispatcher;
         _application = System.Windows.Application.Current;
-        _stateClient = new TrayStateClient();
+        _stateClient = stateClient ?? new TrayStateClient();
         _stateClient.StateChanged += (_, _) => _dispatcher.BeginInvoke(UpdatePopup);
         _stateClient.RuntimeChanged += (_, _) => _dispatcher.BeginInvoke(UpdatePopup);
-        _iconHost = new TrayIconHost(OpenDesktop, ShowPopup, () => _stateClient.IsForcedActive, ExitApplication);
+        _iconHost = new TrayIconHost(OpenDesktop, ShowPopup);
+        _iconHost.ExitRequested = ExitApplication;
         _ = _stateClient.StartAsync();
     }
 
     private async void ShowPopup()
     {
-        if (_disposed || _popupOpening) return;
+        if (_disposed || _exiting || _popupOpening) return;
         _popupOpening = true;
         var anchor = _iconHost.GetIconRect() ?? GetCursorAnchor();
         try
         {
-            await _stateClient.RefreshAsync();
             if (_popup is null)
             {
                 _popup = new TrayPopupWindow(_stateClient, OpenDesktop, ExitApplication);
@@ -49,6 +51,7 @@ internal sealed class TrayApplication : IDisposable
             _popup.Show();
             PositionPopup(_popup, anchor);
             _popup.Activate();
+            await _stateClient.RefreshAsync();
         }
         finally
         {
@@ -115,81 +118,78 @@ internal sealed class TrayApplication : IDisposable
 
     private void OpenDesktop()
     {
-        using var process = _desktopLauncher.FindRunningDesktop();
-        if (process is null)
-        {
-            try { _desktopLauncher.StartDesktop(); }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
-            { Trace.TraceWarning(error.Message); }
-        }
-        else
-        {
-            var window = FindDesktopWindow(process);
-            if (window != IntPtr.Zero)
-            {
-                NativeMethods.ShowWindow(window, NativeMethods.SwRestore);
-                NativeMethods.SetForegroundWindow(window);
-            }
-        }
-        _popup?.Close();
+        if (_exiting) return;
+        try { _desktopLauncher.OpenDesktop(); }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { Trace.TraceWarning(error.Message); }
+        _popup?.Dismiss();
     }
 
-    private static IntPtr FindDesktopWindow(Process process)
+    private async void ExitApplication()
     {
-        process.Refresh();
-        if (process.MainWindowHandle != IntPtr.Zero)
+        if (_disposed || _exiting) return;
+        _exiting = true;
+        _iconHost.SetExiting(true);
+        var exitCompleted = false;
+        try
         {
-            return process.MainWindowHandle;
-        }
-
-        var result = IntPtr.Zero;
-        NativeMethods.EnumWindows((window, _) =>
-        {
-            NativeMethods.GetWindowThreadProcessId(window, out var processId);
-            if (processId != (uint)process.Id || NativeMethods.GetWindow(window, NativeMethods.GwOwner) != IntPtr.Zero)
+            _popup?.Dismiss();
+            var ticket = await _stateClient.PrepareExitAsync();
+            if (!ticket.Allowed || _disposed)
             {
-                return true;
+                if (!_disposed) ShowExitFailure(ticket.Error ?? "强制专注期间暂无法退出，请在专注结束后重试。");
+                return;
             }
+            using var process = _desktopLauncher.FindRunningDesktop();
+            if (process is not null)
+            {
+                if (!await Task.Run(() => DesktopWindowCommands.TryRequestExit(process.Id)) && !process.HasExited)
+                {
+                    Trace.TraceWarning("Unable to request FocusTime desktop shutdown.");
+                    ShowExitFailure("桌面程序未接受退出请求，可能仍在强制专注或暂时无法响应。请在桌面窗口确认后重试。");
+                    return;
+                }
 
-            result = window;
-            return false;
-        }, IntPtr.Zero);
-        return result;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            await _stateClient.StopServiceAsync(ticket);
+            exitCompleted = true;
+            _iconHost.Dispose();
+            _application.Shutdown();
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException
+            or IpcConnectionException or IpcRemoteException or IpcProtocolException)
+        {
+            Trace.TraceWarning($"FocusTime desktop did not exit: {error.Message}");
+            ShowExitFailure("程序尚未完成保存或后台服务停止，请稍后重试。\n" + error.Message);
+        }
+        finally
+        {
+            if (!exitCompleted) await _stateClient.CancelExitAsync();
+            _exiting = false;
+            if (!_disposed) _iconHost.SetExiting(false);
+        }
     }
 
-    private void ExitApplication()
-    {
-        if (_stateClient.IsForcedActive) return;
-        using var process = _desktopLauncher.FindRunningDesktop();
-        try { process?.CloseMainWindow(); }
-        catch (InvalidOperationException) { }
-        _popup?.Close();
-        _application.Shutdown();
-    }
+    private static void ShowExitFailure(string message) => MessageBox.Show(message, "专注时光", MessageBoxButton.OK, MessageBoxImage.Information);
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _popup?.Close();
+        _popup?.Dismiss();
         _iconHost.Dispose();
-        _stateClient.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        // Pipe teardown can await the reader. Run it off the dispatcher being shut down.
+        Task.Run(async () => await _stateClient.DisposeAsync()).GetAwaiter().GetResult();
     }
 
     private static class NativeMethods
     {
-        public const int SwRestore = 9;
-        public const uint GwOwner = 4;
         public const uint MonitorDefaultToNearest = 2;
         public const uint SwpNoSize = 0x0001;
         public const uint SwpNoZOrder = 0x0004;
         public const uint SwpNoActivate = 0x0010;
-        public delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
-        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int command);
-        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
-        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromRect(ref Rect rect, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo monitorInfo);
@@ -213,14 +213,17 @@ internal readonly record struct TrayScreenRect(int Left, int Top, int Right, int
 public sealed class TrayStateClient : IAsyncDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(3);
-    private readonly NamedPipeIpcClient _client = new(IpcClientRole.Agent);
+    private readonly NamedPipeIpcClient _client;
     private readonly CancellationTokenSource _cts = new();
+    private readonly Func<int, CancellationToken, Task> _waitForServiceExit;
     private LocalDataSnapshotDto? _snapshot;
     private FocusRuntimeStatusDto? _runtime;
     private FocusFeatureAccess? _focusFeatureAccess;
 
-    public TrayStateClient()
+    public TrayStateClient(string? pipeName = null, Func<int, CancellationToken, Task>? waitForServiceExit = null)
     {
+        _waitForServiceExit = waitForServiceExit ?? ServiceProcessLifecycle.WaitForExitAsync;
+        _client = new NamedPipeIpcClient(IpcClientRole.Agent, pipeName);
         _client.EventReceived += Client_EventReceived;
         _client.Disconnected += (_, _) =>
         {
@@ -240,6 +243,46 @@ public sealed class TrayStateClient : IAsyncDisposable
 
     public Task StartAsync() => RefreshAsync();
 
+    internal async Task<ApplicationExitTicket> PrepareExitAsync()
+    {
+        await _client.ConnectAsync(RequestTimeout, _cts.Token);
+        return await _client.SendAsync<EmptyPayload, ApplicationExitTicket>(ApplicationExitIpc.Prepare,
+            new(), TimeSpan.FromSeconds(15), _cts.Token);
+    }
+
+    internal async Task StopServiceAsync(ApplicationExitTicket ticket)
+    {
+        await _client.SendAsync<ApplicationExitCommand, EmptyPayload>(ApplicationExitIpc.Commit,
+            new(ticket.Ticket), RequestTimeout, _cts.Token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        await _waitForServiceExit(ticket.ServiceProcessId, timeout.Token);
+    }
+
+    internal async Task CancelExitAsync()
+    {
+        if (!_client.IsConnected) return;
+        try { await _client.SendAsync<EmptyPayload, EmptyPayload>(ApplicationExitIpc.Cancel, new(), RequestTimeout, _cts.Token); }
+        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException or OperationCanceledException or ObjectDisposedException)
+        { Trace.TraceWarning("Unable to cancel exit reservation: {0}", error.Message); }
+    }
+
+    internal async Task<bool> CheckForcedExitAsync()
+    {
+        if (IsForcedActive) return true;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        deadline.CancelAfter(RequestTimeout);
+        try
+        {
+            await _client.ConnectAsync(RequestTimeout, deadline.Token);
+            _runtime = await _client.SendAsync<EmptyPayload, FocusRuntimeStatusDto>(
+                IpcOperations.GetFocusRuntimeStatus, new EmptyPayload(), RequestTimeout, deadline.Token);
+            RuntimeChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException or OperationCanceledException or ObjectDisposedException) { }
+        return IsForcedActive;
+    }
+
     public async Task RefreshAsync()
     {
         try
@@ -252,7 +295,7 @@ public sealed class TrayStateClient : IAsyncDisposable
             RuntimeChanged?.Invoke(this, EventArgs.Empty);
             await RefreshFocusFeatureAccessAsync();
         }
-        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or OperationCanceledException or ObjectDisposedException) { }
+        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException or OperationCanceledException or ObjectDisposedException) { }
     }
 
     private async Task RefreshFocusFeatureAccessAsync()
@@ -319,28 +362,66 @@ internal sealed class TrayIconHost : IDisposable
 {
     private const int WmTray = 0x8001;
     private const int NIMAdd = 0x00000000;
+    private const int NIMModify = 0x00000001;
     private const int NIMDelete = 0x00000002;
     private const int NifMessage = 0x00000001;
     private const int NifIcon = 0x00000002;
     private const int NifTip = 0x00000004;
     private const int LeftButtonUp = 0x0202;
+    private const int LeftButtonDoubleClick = 0x0203;
     private const int RightButtonUp = 0x0205;
     private readonly HwndSource _source;
+    public Action? ExitRequested { get; set; }
+    private readonly DispatcherTimer _retryTimer;
+    private readonly int _taskbarCreated;
     private readonly Action _openDesktop;
     private readonly Action _showPopup;
-    private readonly Func<bool> _isForced;
-    private readonly Action _exit;
     private readonly IntPtr _icon;
+    private bool _registered;
+    private bool _registrationSuspended;
     private bool _disposed;
 
-    public TrayIconHost(Action openDesktop, Action showPopup, Func<bool> isForced, Action exit)
+    public TrayIconHost(Action openDesktop, Action showPopup)
     {
-        _openDesktop = openDesktop; _showPopup = showPopup; _isForced = isForced; _exit = exit;
-        _source = new HwndSource(new HwndSourceParameters("FocusAppTray") { Width = 0, Height = 0, PositionX = -32000, PositionY = -32000 });
+        _openDesktop = openDesktop;
+        _showPopup = showPopup;
+        var agentPath = Path.Combine(AppContext.BaseDirectory, "FocusApp.Agent.exe");
+        if (ExtractIconEx(agentPath, 0, IntPtr.Zero, out _icon, 1) != 1 || _icon == IntPtr.Zero)
+            throw new InvalidOperationException($"找不到专注时光托盘图标：{agentPath}");
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
+        _source = new HwndSource(new HwndSourceParameters("FocusAppTray")
+        {
+            WindowStyle = unchecked((int)0x80000000), // Hidden top-level window receives TaskbarCreated.
+            Width = 0,
+            Height = 0
+        });
+        _retryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _retryTimer.Tick += (_, _) => RegisterIcon();
         _source.AddHook(WndProc);
-        _icon = NativeMethods.LoadIcon(IntPtr.Zero, (IntPtr)32512);
-        var data = new NotifyIconData { Size = Marshal.SizeOf<NotifyIconData>(), Window = _source.Handle, Id = 1, Flags = NifMessage | NifIcon | NifTip, Callback = WmTray, Icon = _icon, Tip = "专注时光" };
-        ShellNotifyIcon(NIMAdd, ref data);
+        if (!DesktopWindowCommands.RegisterAgent(_source.Handle)) throw new InvalidOperationException("无法注册专注时光托盘退出入口。");
+        RegisterIcon();
+    }
+
+    public void SetExiting(bool exiting)
+    {
+        if (!_disposed) DesktopWindowCommands.SetAgentExiting(_source.Handle, exiting);
+    }
+
+    private void RegisterIcon()
+    {
+        if (_disposed || _registered || _registrationSuspended) return;
+        var data = new NotifyIconData
+        {
+            Size = Marshal.SizeOf<NotifyIconData>(), Window = _source.Handle, Id = 1,
+            Flags = NifMessage | NifIcon | NifTip, Callback = WmTray, Icon = _icon, Tip = "专注时光"
+        };
+        _registered = ShellNotifyIcon(NIMAdd, ref data) || ShellNotifyIcon(NIMModify, ref data);
+        if (_registered) _retryTimer.Stop();
+        else if (!_retryTimer.IsEnabled)
+        {
+            Trace.TraceWarning("Windows notification area is unavailable; retrying FocusTime tray registration.");
+            _retryTimer.Start();
+        }
     }
 
     public TrayScreenRect? GetIconRect()
@@ -358,10 +439,21 @@ internal sealed class TrayIconHost : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmTray)
+        if (msg == DesktopWindowCommands.Message && wParam == DesktopWindowCommands.Exit && ExitRequested is not null)
+        {
+            _source.Dispatcher.BeginInvoke(ExitRequested);
+            handled = true;
+            return 1;
+        }
+        if (msg == _taskbarCreated && _taskbarCreated != 0)
+        {
+            _registered = false;
+            RegisterIcon();
+        }
+        else if (msg == WmTray)
         {
             var action = lParam.ToInt32();
-            if (action == LeftButtonUp) _openDesktop();
+            if (action is LeftButtonUp or LeftButtonDoubleClick) _openDesktop();
             else if (action == RightButtonUp) _showPopup();
             handled = true;
         }
@@ -372,24 +464,51 @@ internal sealed class TrayIconHost : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        var data = new NotifyIconData { Size = Marshal.SizeOf<NotifyIconData>(), Window = _source.Handle, Id = 1 };
-        ShellNotifyIcon(NIMDelete, ref data);
+        SuspendRegistration();
+        DesktopWindowCommands.UnregisterAgent(_source.Handle);
         _source.RemoveHook(WndProc);
         _source.Dispose();
+        DestroyIcon(_icon);
+    }
+
+    public void SuspendRegistration()
+    {
+        if (_registrationSuspended) return;
+        _registrationSuspended = true;
+        _retryTimer.Stop();
+        var data = new NotifyIconData { Size = Marshal.SizeOf<NotifyIconData>(), Window = _source.Handle, Id = 1 };
+        ShellNotifyIcon(NIMDelete, ref data);
+        _registered = false;
+    }
+
+    public void ResumeRegistration()
+    {
+        if (_disposed || !_registrationSuspended) return;
+        _registrationSuspended = false;
+        RegisterIcon();
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW")]
     private static extern bool ShellNotifyIcon(int message, ref NotifyIconData data);
     [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconGetRect")]
     private static extern int ShellNotifyIconGetRect(ref NotifyIconIdentifier identifier, out NativeRect rect);
-    private static class NativeMethods
-    {
-        [DllImport("user32.dll")] public static extern IntPtr LoadIcon(IntPtr hInstance, IntPtr lpIconName);
-    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconEx(string fileName, int index, IntPtr large, out IntPtr small, uint count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct NotifyIconData
     {
         public int Size; public IntPtr Window; public uint Id; public int Flags; public int Callback; public IntPtr Icon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
+        public int State;
+        public int StateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Info;
+        public int Version;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string InfoTitle;
+        public int InfoFlags;
+        public Guid GuidItem;
+        public IntPtr BalloonIcon;
     }
     [StructLayout(LayoutKind.Sequential)] private struct NotifyIconIdentifier
     {

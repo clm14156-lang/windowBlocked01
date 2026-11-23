@@ -69,6 +69,7 @@ public sealed partial class ServiceStateCoordinator
                     }
                     break;
                 case FocusSyncIpc.Bind:
+                    if (applicationExitPrepared) throw new ServiceBusinessException("程序正在退出，请稍后重新启动。");
                     var command=request.ReadPayload<CloudSyncBindCommand>();
                     await WithMembershipAsync(async () => { await membership.ObserveAccountAsync(command.UserId, command.ApiScope ?? "", ct); return true; }, ct);
                     var b=await store.BindFocusAccountAsync(command.UserId,command.ApiScope??"",ct);

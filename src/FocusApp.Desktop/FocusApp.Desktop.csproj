@@ -1,14 +1,16 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseSystemDrawing>true</UseSystemDrawing>
+    <ApplicationIcon>Assets\Icons\Common\logo01.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\FocusApp.Core\FocusApp.Core.csproj" />
     <ProjectReference Include="..\FocusApp.Contracts\FocusApp.Contracts.csproj" />
+    <ProjectReference Include="..\FocusApp.Agent\FocusApp.Agent.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -45,7 +47,8 @@
     <Resource Include="Assets\Icons\Common\Home_Shield.png" />
     <Resource Include="Assets\Icons\Common\Log_Out.png" />
     <Resource Include="Assets\Icons\Common\Menber_vip.png" />
-    <Resource Include="Assets\Icons\Common\shiguang_logo.png" />
+    <Resource Include="Assets\Icons\Common\logo01.png" />
+    <Resource Include="Assets\Icons\Common\logo01.ico" />
     <Resource Include="Assets\Icons\Common\vip_logo.png" />
     <Resource Include="Assets\Icons\Common\CompletePop-up_CheckBox.png" />
     <Resource Include="Assets\Icons\Common\shizhong.png" />
