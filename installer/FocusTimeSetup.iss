@@ -14,7 +14,8 @@ PrivilegesRequired=admin
 SetupArchitecture=x64
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
-MinVersion=10.0.22000
+; GetDpiForWindow and the bundled .NET runtime require Windows 10 1607 or later.
+MinVersion=10.0.14393
 SetupMutex=Global\FocusApp.Setup
 UsePreviousAppDir=yes
 DisableWelcomePage=no
@@ -34,13 +35,24 @@ WizardStyle=modern light hidebevels
 WizardSizePercent=100,100
 WizardKeepAspectRatio=no
 OutputDir={#DistributionDir}
+#ifdef UnsignedTestBuild
+OutputBaseFilename=FocusTime-Setup-{#AppReleaseVersion}-win-x64-unsigned-test
+#else
 OutputBaseFilename=FocusTime-Setup-{#AppReleaseVersion}-win-x64
+#endif
+#ifdef ProductionSigning
+SignedUninstaller=yes
+SignTool=FocusTimeRelease
+#endif
 Compression=lzma2
 SolidCompression=yes
 MergeDuplicateFiles=yes
 
 [Languages]
 Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Messages]
+WindowsVersionNotSupported=安装需要 64 位 x64 的 Windows 10（2016 年更新或之后的版本）或 Windows 11。请检查 Windows 版本和系统类型。
 
 [Files]
 Source: "{#AppLogo}"; DestName: "FocusTimeLogo.png"; Flags: dontcopy

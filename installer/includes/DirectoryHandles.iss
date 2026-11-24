@@ -13,6 +13,7 @@ const
   InvalidHandle = -1;
   DirectoryAttribute = $10;
   ReparseAttribute = $400;
+  ShareRead = $1;
   ReadDirectory = $1;
   ShareReadWrite = $3;
   OpenExisting = 3;
@@ -23,6 +24,8 @@ var
   ParentPins: array of TDirectoryPin;
   ClientHandle: THandle;
   ClientPinned: Boolean;
+  TemporaryDirectoryHandle: THandle;
+  TemporaryDirectoryPinned: Boolean;
 
 function OpenDirectoryHandle(const Name: String; Access, Share: Cardinal; Security: NativeUInt;
   Disposition, Flags: Cardinal; Template: THandle): THandle;
@@ -55,14 +58,12 @@ begin
   Result := Format('无法访问或创建目录 %s（Windows 错误 %d：%s）。', [Path, Code, SysErrorMessage(Code)]);
 end;
 
-function PinDirectory(const Path: String; var Handle: THandle): String;
+function PinDirectoryWithShare(const Path: String; var Handle: THandle; Share: Cardinal): String;
 var
   Info: TDirectoryFileInformation;
 begin
   Result := '';
-  { Deny deleting or renaming the opened directory while permitting child-file installation.
-    RedirectionGuard and the explicit reparse checks also apply to these paths. }
-  Handle := OpenDirectoryHandle(Path, ReadDirectory, ShareReadWrite, 0, OpenExisting, OpenDirectoryNoFollow, 0);
+  Handle := OpenDirectoryHandle(Path, ReadDirectory, Share, 0, OpenExisting, OpenDirectoryNoFollow, 0);
   if Handle = InvalidHandle then
     Result := DirectoryError(Path, DirectoryErrorCode)
   else
@@ -75,6 +76,16 @@ begin
       Result := '安装路径中的项目不是文件夹：' + Path;
     if Result <> '' then CloseDirectoryHandle(Handle);
   end;
+end;
+
+function PinDirectory(const Path: String; var Handle: THandle): String;
+var
+  Share: Cardinal;
+begin
+  { Untrusted ancestors must not be changed into reparse points on old Windows. }
+  Share := ShareReadWrite;
+  if not DirectoryRedirectionGuardEnabled then Share := ShareRead;
+  Result := PinDirectoryWithShare(Path, Handle, Share);
 end;
 
 function PinClientParents(const Path: String; CreateMissing, AllowMissing: Boolean): String;
@@ -128,8 +139,36 @@ end;
 
 function PinClient(const Path: String): String;
 begin
-  Result := PinDirectory(Path, ClientHandle);
+  { The maintenance helper verifies this leaf's protected ACL before payload
+    writes. Allow directory writes for Inno's child-file rename operations. }
+  Result := PinDirectoryWithShare(Path, ClientHandle, ShareReadWrite);
   ClientPinned := Result = '';
+end;
+
+function PrepareDirectoryProtection: String;
+var
+  TemporaryPath: String;
+begin
+  Result := '';
+  if DirectoryRedirectionGuardEnabled or TemporaryDirectoryPinned then Exit;
+  { Protect the extracted elevated helpers too, before they are extracted/run.
+    Keep every ancestor open without write/delete sharing until teardown. }
+  TemporaryPath := ExpandConstant('{tmp}');
+  Result := PinClientParents(TemporaryPath, False, False);
+  { Inno creates this leaf with a protected ACL. Its ancestors remain locked. }
+  if Result = '' then Result := PinDirectoryWithShare(TemporaryPath, TemporaryDirectoryHandle, ShareReadWrite);
+  if Result = '' then
+  begin
+    TemporaryDirectoryPinned := True;
+    Log('Directory protection: pinned temporary directory chain; ancestor write and delete sharing disabled.');
+  end
+  else Result := '无法锁定安装目录，目录可能正被其他程序修改。请关闭占用目录的程序后重试。' + #13#10 + Result;
+end;
+
+procedure ReleaseDirectoryProtection;
+begin
+  if TemporaryDirectoryPinned then CloseDirectoryHandle(TemporaryDirectoryHandle);
+  TemporaryDirectoryPinned := False;
 end;
 
 procedure ReleaseClient;

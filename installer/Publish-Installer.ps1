@@ -1,10 +1,16 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '0.1.3',
+    [string]$Version = '0.1.5',
     [string]$InnoCompiler,
     [uri]$ApiBaseUrl,
-    [switch]$ReusePublish
+    [switch]$ReusePublish,
+    [switch]$UnsignedTestBuild,
+    [string]$SignToolPath,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string]$SigningCertificateThumbprint,
+    [switch]$LocalMachineCertificate,
+    [uri]$TimestampUrl
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +21,37 @@ $servicePayload = Join-Path $work 'service-payload'
 $installerHelpers = Join-Path $work 'installer-helpers'
 $distribution = Join-Path $work 'dist'
 $components = 'FocusApp.Desktop', 'FocusApp.Agent', 'FocusApp.Service'
+
+$signingArguments = @()
+if ($UnsignedTestBuild) {
+    if ($SignToolPath -or $SigningCertificateThumbprint -or $LocalMachineCertificate -or $TimestampUrl) {
+        throw '-UnsignedTestBuild cannot be combined with signing settings.'
+    }
+    $signingArguments += '/DUnsignedTestBuild=1'
+    Write-Warning 'Building an unsigned test installer. Do not distribute it as a signed release.'
+} else {
+    if (!$SignToolPath -or !$SigningCertificateThumbprint -or !$TimestampUrl) {
+        throw 'A release requires -SignToolPath, -SigningCertificateThumbprint and -TimestampUrl. Use -UnsignedTestBuild for internal testing.'
+    }
+    if (!$TimestampUrl.IsAbsoluteUri -or $TimestampUrl.Scheme -ne 'https' -or $TimestampUrl.UserInfo -or
+        $TimestampUrl.Query -or $TimestampUrl.Fragment) {
+        throw 'The RFC 3161 timestamp service must be an HTTPS URL without credentials, query or fragment.'
+    }
+    $SignToolPath = (Get-Item -LiteralPath $SignToolPath).FullName
+    if (!(Test-Path -LiteralPath $SignToolPath -PathType Leaf)) { throw 'The SignTool executable is missing.' }
+    $store = if ($LocalMachineCertificate) { 'LocalMachine' } else { 'CurrentUser' }
+    $certificate = Get-Item -LiteralPath "Cert:\$store\My\$SigningCertificateThumbprint"
+    $usage = $certificate.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] }
+    $now = Get-Date
+    if (!$certificate.HasPrivateKey -or $now -lt $certificate.NotBefore -or $now -gt $certificate.NotAfter -or
+        '1.3.6.1.5.5.7.3.3' -notin $usage.EnhancedKeyUsages.Value) {
+        throw 'The selected certificate must be valid for code signing and have a private key.'
+    }
+    $machineOption = if ($LocalMachineCertificate) { ' /sm' } else { '' }
+    $sign = 'sign /sha1 {0}{1} /fd SHA256 /tr $q{2}$q /td SHA256' -f $SigningCertificateThumbprint, $machineOption, $TimestampUrl.AbsoluteUri.Replace('$', '$$')
+    $command = '$q{0}$q {1} $f' -f $SignToolPath.Replace('$', '$$'), $sign
+    $signingArguments += '/DProductionSigning=1', ('/SFocusTimeRelease=' + $command)
+}
 
 if (!$InnoCompiler) {
     $InnoCompiler = @(
@@ -145,11 +182,26 @@ $clientBytes = (Get-ChildItem -LiteralPath $payload -Recurse -File | Measure-Obj
 $serviceBytes = (Get-ChildItem -LiteralPath $servicePayload -Recurse -File | Measure-Object -Property Length -Sum).Sum
 $helperBytes = (Get-ChildItem -LiteralPath $installerHelpers -Filter '*.ps1' -File | Measure-Object -Property Length -Sum).Sum
 $script = Join-Path $PSScriptRoot 'FocusTimeSetup.iss'
-& $InnoCompiler /Q "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DPayloadFileEntries=$payloadEntries" "/DServiceFileCount=$($serviceEntries.Count)" "/DDistributionDir=$distribution" `
+$compilerOutput = if ($UnsignedTestBuild) { $distribution } else {
+    (New-Item -ItemType Directory -Path (Join-Path $work ('signed-candidate-' + [guid]::NewGuid().ToString('N')))).FullName
+}
+& $InnoCompiler /Q @signingArguments "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DPayloadFileEntries=$payloadEntries" "/DServiceFileCount=$($serviceEntries.Count)" "/DDistributionDir=$compilerOutput" `
     "/DClientBytes=$clientBytes" "/DServiceBytes=$serviceBytes" "/DHelperBytes=$helperBytes" `
     "/DAppLogo=$logo" "/DAppIcon=$icon" "/DRegisterServiceScript=$(Join-Path $repository 'scripts\Install-FocusAppService.ps1')" $script
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 
-$setup = Join-Path $distribution "FocusTime-Setup-$Version-win-x64.exe"
+$fileName = if ($UnsignedTestBuild) { "FocusTime-Setup-$Version-win-x64-unsigned-test.exe" } else { "FocusTime-Setup-$Version-win-x64.exe" }
+$setup = Join-Path $distribution $fileName
+if (!$UnsignedTestBuild) {
+    $candidate = Join-Path $compilerOutput $fileName
+    & $SignToolPath verify /pa /v /tw $candidate
+    if ($LASTEXITCODE -ne 0) { throw 'The candidate setup did not pass Authenticode and timestamp verification.' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $candidate
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or !$signature.TimeStamperCertificate) {
+        throw 'The candidate setup has an unexpected signing identity or timestamp.'
+    }
+    Move-Item -LiteralPath $candidate -Destination $setup -Force
+    Remove-Item -LiteralPath $compilerOutput
+}
 Get-Item -LiteralPath $setup
 Get-FileHash -LiteralPath $setup -Algorithm SHA256

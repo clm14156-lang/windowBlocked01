@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Plan', 'Prepare', 'Verify', 'Install', 'Commit', 'Rollback', 'CheckUninstall', 'Uninstall')]
+    [ValidateSet('Plan', 'Prepare', 'Verify', 'Install', 'Commit', 'Rollback', 'Uninstall')]
     [string]$Action,
     [Parameter(Mandatory)]
     [string]$InstallDirectory,
@@ -64,6 +64,14 @@ function Request-ClientsExit {
     }
     $agent = Join-Path $installRoot 'FocusApp.Agent.exe'
     if (![IO.File]::Exists($agent)) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit helper is missing: $agent" }
+    if ($clients.Name -contains 'FocusApp.Agent.exe') {
+        $service = Get-OwnedService
+        if ($service -and $service.State -eq 'Stopped' -and $service.StartMode -in 'Auto', 'Manual') {
+            # The Agent needs the service to check forced focus and save before exiting.
+            Start-Service -Name $serviceName
+            Confirm-ServiceReady
+        }
+    }
     $start = [Diagnostics.ProcessStartInfo]::new($agent, '--exit-for-uninstall')
     $start.WorkingDirectory = $installRoot
     $start.UseShellExecute = $false
@@ -82,24 +90,73 @@ function Request-ClientsExit {
     Assert-ClientsClosed
 }
 
-function Stop-OwnedService {
-    $service = Get-OwnedService
-    if ($service -and $service.State -ne 'Stopped') {
-        $controller = Get-Service -Name $serviceName
-        try {
-            if ($controller.Status -ne 'StopPending') { $controller.Stop() }
-            $controller.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
-        } finally { $controller.Dispose() }
-    }
+function New-ServiceController {
+    Add-Type -AssemblyName System.ServiceProcess
+    [System.ServiceProcess.ServiceController]::new($serviceName)
 }
 
-function Remove-OwnedService {
-    if (!(Get-OwnedService)) { return }
-    Stop-OwnedService
-    & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete $serviceName | Out-Host
-    $code = $LASTEXITCODE
-    if ($code -notin 0, 1060) { throw "sc.exe delete $serviceName failed (Windows error $code)." }
-    if (Get-OwnedService) { throw "$serviceName is still registered after removal." }
+function Stop-OwnedServiceForMaintenance {
+    $service = Get-OwnedService
+    if (!$service) { return }
+    if ($service.StartMode -ne 'Disabled') {
+        # A recovery action already queued by SCM can restart a manually stopped service.
+        Set-Service -Name $serviceName -StartupType Disabled
+    }
+    $controller = New-ServiceController
+    try {
+        $status = $controller.get_Status()
+        if ($status -eq 'Stopped') { return }
+        if ($status -ne 'StopPending') { $controller.Stop() }
+        $controller.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
+    } finally { $controller.Dispose() }
+}
+
+function Wait-OwnedServiceRemoval {
+    $controller = New-ServiceController
+    try {
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $controller.Refresh()
+            # Windows PowerShell can turn a throwing property access into $null.
+            try { $null = $controller.get_Status() }
+            catch {
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -isnot [ComponentModel.Win32Exception]) { throw }
+                if ($cause.NativeErrorCode -eq 1060) { return }
+                if ($cause.NativeErrorCode -ne 1072) { throw }
+            }
+            Start-Sleep -Milliseconds 250
+        } while ($deadline.Elapsed -lt [TimeSpan]::FromSeconds(10))
+        throw "$serviceName is still pending removal. Close windows that may hold the service open, then retry the uninstall."
+    } finally { $controller.Dispose() }
+}
+
+function Remove-OwnedService([switch]$RestoreStartOnFailure) {
+    $service = Get-OwnedService
+    if ($service) {
+        try {
+            Stop-OwnedServiceForMaintenance
+            & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete $serviceName | Out-Host
+            $code = $LASTEXITCODE
+            if ($code -notin 0, 1060, 1072) { throw "sc.exe delete $serviceName failed (Windows error $code)." }
+        } catch {
+            $failure = $_
+            $cause = $failure.Exception.GetBaseException()
+            if ($cause -isnot [ComponentModel.Win32Exception] -or $cause.NativeErrorCode -notin 1060, 1072) {
+                if ($RestoreStartOnFailure -and $service.StartMode -ne 'Disabled') {
+                    $remaining = Get-OwnedService
+                    if ($remaining -and $remaining.StartMode -eq 'Disabled') {
+                        $startMode = if ($service.StartMode -eq 'Auto') { 'Automatic' } else { $service.StartMode }
+                        Set-Service -Name $serviceName -StartupType $startMode
+                    }
+                }
+                throw $failure
+            }
+        }
+    }
+
+    # SCM keeps a deleted service visible until the last handle closes.
+    Wait-OwnedServiceRemoval
 }
 
 function Get-PayloadFiles([string]$Manifest) {
@@ -112,9 +169,39 @@ function Get-PayloadFiles([string]$Manifest) {
 }
 
 function Copy-InstallTree([string]$Source, [string]$Destination) {
+    if (!(Assert-FocusAppPlainDirectory $Source)) { throw "Copy source is missing: $Source" }
+    $null = Assert-FocusAppPlainDirectory $Destination
     [IO.Directory]::CreateDirectory($Destination) | Out-Null
-    & (Join-Path ([Environment]::SystemDirectory) 'robocopy.exe') $Source $Destination /E /COPY:DAT /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Host
-    if ($LASTEXITCODE -ge 8) { throw "Could not copy recovery files: $Source" }
+    foreach ($item in [IO.DirectoryInfo]::new($Source).EnumerateFileSystemInfos()) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "FOCUSTIME_REPARSE: $($item.FullName)" }
+        $target = Join-Path $Destination $item.Name
+        if ($item -is [IO.DirectoryInfo]) {
+            Copy-InstallTree $item.FullName $target
+            continue
+        }
+        $targetAttributes = $null
+        try { $targetAttributes = [IO.File]::GetAttributes($target) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+        if ($targetAttributes -band [IO.FileAttributes]::ReparsePoint) { throw "FOCUSTIME_REPARSE: $target" }
+        $blockingAttributes = [IO.FileAttributes]::ReadOnly -bor [IO.FileAttributes]::Hidden
+        if ($targetAttributes -band $blockingAttributes) {
+            [IO.File]::SetAttributes($target, $targetAttributes -band (-bnot $blockingAttributes))
+        }
+        try {
+            [IO.File]::Copy($item.FullName, $target, $true)
+            $copiedAttributes = [IO.File]::GetAttributes($target)
+            $archive = [IO.FileAttributes]::Archive
+            if (($copiedAttributes -band $archive) -ne ($item.Attributes -band $archive)) {
+                [IO.File]::SetAttributes($target, ($copiedAttributes -band (-bnot $archive)) -bor ($item.Attributes -band $archive))
+            }
+        }
+        catch {
+            if ($targetAttributes -band $blockingAttributes -and [IO.File]::Exists($target)) {
+                [IO.File]::SetAttributes($target, $targetAttributes)
+            }
+            throw
+        }
+    }
 }
 
 function Get-BackupSize([string]$Root) {
@@ -200,18 +287,29 @@ function Remove-StartupEntries {
     if ($failures.Count) { throw ($failures -join ' | ') }
 }
 
-function Remove-UninstallServiceFiles {
+function Get-UninstallServiceFiles {
     if (!(Test-FocusAppDirectoryPath $serviceRoot)) { return }
     Assert-FocusAppInstallDirectory $serviceRoot
     $manifest = Join-Path $serviceRoot $manifestName
-    try { $files = @(Get-PayloadFiles $manifest) }
-    catch [System.Management.Automation.ItemNotFoundException], [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return }
+    try { Get-PayloadFiles $manifest }
+    catch [System.Management.Automation.ItemNotFoundException], [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        # Inno removes the uninstaller and its helpers after this step.
+        $remaining = Get-ChildItem -LiteralPath $serviceRoot -Force | Where-Object {
+            $_.PSIsContainer -or ($_.Name -notmatch '^unins\d+\.(exe|dat|msg)$' -and
+                $_.Name -notin 'InstallerLifecycle.ps1', 'FocusAppInstallDirectory.ps1', 'Launch-FocusApp.ps1')
+        } | Select-Object -First 1
+        if ($remaining) { throw "FOCUSTIME_UNINSTALL_FILES: The service file manifest is missing. Remaining item: $($remaining.FullName). Repair the installation before retrying." }
+    }
+}
 
+function Remove-UninstallServiceFiles([string[]]$Files) {
+    if (!(Test-FocusAppDirectoryPath $serviceRoot)) { return }
+    Assert-FocusAppInstallDirectory $serviceRoot
     $failures = [Collections.Generic.List[string]]::new()
-    Remove-PayloadFiles $serviceRoot $files $failures
+    Remove-PayloadFiles $serviceRoot $Files $failures
     if ($failures.Count) { throw ($failures -join ' | ') }
     # Keep the manifest available for retry until all listed resources have been removed.
-    [IO.File]::Delete($manifest)
+    [IO.File]::Delete((Join-Path $serviceRoot $manifestName))
 }
 
 function Assert-InstallPathLength([string]$Root, [string]$Manifest) {
@@ -228,7 +326,7 @@ function Stop-AndRestoreService($State) {
         Remove-OwnedService
         return
     }
-    Stop-OwnedService
+    Stop-OwnedServiceForMaintenance
     $service = Get-OwnedService
     if ($service.PathName -ne $State.PreviousServicePath) {
         $result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName = $State.PreviousServicePath }
@@ -352,7 +450,7 @@ try {
                 $state.CreatedServiceDirectory = $true
                 $state | Export-Clixml -LiteralPath $journal
             }
-            Stop-OwnedService
+            Stop-OwnedServiceForMaintenance
         }
         'Verify' {
             Assert-FocusAppInstallDirectory $installRoot -Client
@@ -370,7 +468,7 @@ try {
                 Confirm-ServiceReady
             } catch {
                 $failure = $_
-                try { Stop-OwnedService } catch { Write-Output "Could not stop service: $($_.Exception.Message)" }
+                try { Stop-OwnedServiceForMaintenance } catch { Write-Output "Could not stop service: $($_.Exception.Message)" }
                 throw $failure
             }
         }
@@ -427,17 +525,16 @@ try {
                 if ($state.WasRunning) { Start-Service -Name $serviceName }
             }
         }
-        'CheckUninstall' {
-            Assert-FocusAppInstallDirectory $serviceRoot
-            if (Test-FocusAppDirectoryPath $installRoot) { Assert-FocusAppInstallDirectory $installRoot -Client }
-            Request-ClientsExit
-        }
         'Uninstall' {
+            $files = @(Get-UninstallServiceFiles)
+            if (Test-FocusAppDirectoryPath $installRoot) { Assert-FocusAppInstallDirectory $installRoot -Client }
+            $null = Get-OwnedService
+            Request-ClientsExit
             Assert-ClientsClosed
             $serviceRemoved = $false
             $failed = $false
             try {
-                Remove-OwnedService
+                Remove-OwnedService -RestoreStartOnFailure
                 $serviceRemoved = $true
             } catch {
                 $failed = $true
@@ -449,7 +546,7 @@ try {
                 [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_STARTUP: ' + $_.Exception.Message)
             }
             if ($serviceRemoved) {
-                try { Remove-UninstallServiceFiles }
+                try { Remove-UninstallServiceFiles $files }
                 catch {
                     $failed = $true
                     [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_FILES: ' + $_.Exception.Message)

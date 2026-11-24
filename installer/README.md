@@ -1,12 +1,18 @@
 # 专注时光 Windows 安装程序
 
-在仓库根目录运行以下命令。编译需要项目使用的 .NET SDK 及 Inno Setup 7。
+在仓库根目录运行以下命令生成未签名的内部测试包。编译需要项目使用的 .NET SDK 及 Inno Setup 7。
 
 ```powershell
-.\installer\Publish-Installer.ps1 -Version 0.1.3 -InnoCompiler 'C:\Program Files\Inno Setup 7\ISCC.exe'
+.\installer\Publish-Installer.ps1 -Version 0.1.5 -UnsignedTestBuild -InnoCompiler 'C:\Program Files\Inno Setup 7\ISCC.exe'
 ```
 
 固定输出目录为 `.codex-build\installer\dist`。脚本会重新发布 Desktop、Agent 和 Service，校验同名文件，打包 Windows x64 自包含安装程序。省略 `-InnoCompiler` 时会查找项目临时工具目录和系统常用安装位置。
+
+正式构建需要传入 Windows SDK `signtool.exe` 的 `-SignToolPath`、代码签名证书的 `-SigningCertificateThumbprint` 及证书服务商的 RFC 3161 HTTPS `-TimestampUrl`。默认从当前用户的 Personal 证书存储读取证书。机器证书使用 `-LocalMachineCertificate`。Inno 在编译时对安装包和卸载器签名，打包脚本验证安装包的签名、发布者和时间戳后才写入分发目录。发包前也应在干净机器安装候选包，并用 `signtool verify /pa /v /tw` 验证生成的 `unins000.exe`。未签名测试包文件名以 `-unsigned-test.exe` 结尾。
+
+安装包的兼容目标为 Windows 10 1607（2016 年更新，内部版本 14393）及以上的 x64 系统，包括常见的 1809、1909、2004、20H2、21H2、22H2 和 Windows 11 x64。Windows 10 最初的 1507/1511、32 位系统和 ARM64 系统不在此包的支持范围内。自包含发布包含 .NET 8 Desktop Runtime，不需要另外安装 .NET。兼容目标不等同于这些旧系统仍在微软支持周期内。
+
+系统支持时，安装和卸载继续启用 RedirectionGuard。较旧 Windows 没有此功能时，在提取和运行维护脚本前锁定临时目录及全部上级目录，并对临时目录、客户端目录的不受信任上级使用禁止写入和删除共享的目录句柄，防止被改为重解析点或替换。安装目标和临时目录本身由管理员权限保护，允许正常文件写入和重命名；上级目录已有写句柄冲突时停止操作，不跳过保护。现有目录权限、重解析点检查、受保护的服务目录和失败回滚均保留。
 
 交互安装需要在首页勾选同意协议。当前《用户协议》和《隐私政策》链接是可点击的占位。静默安装需传入 `/ACCEPTAGREEMENTS=1` 显式确认。
 
@@ -22,7 +28,9 @@ Windows 服务和卸载程序安装到系统 `Program Files` 下仅管理员和�
 
 打包时按相对路径和 SHA-256 匹配客户端与服务的文件。匹配的文件使用同一份 Inno Setup 源文件，由 `MergeDuplicateFiles` 去重。安装时服务文件先释放到受保护的临时目录，再按原流程部署到服务目录。
 
-在干净的 Windows 11 x64 机器上验收以下流程。
+安装器使用 .NET 文件接口复制暂存和回滚文件。升级替换文件前暂时禁用并停止已确认归属的服务，注册完成后恢复按需启动。卸载在用户确认后才请求客户端退出，禁用并停止服务后等待 SCM 确认删除，再清理受管理的程序文件。服务待删除时，关闭持有服务句柄的管理窗口后可重试。
+
+分别在旧版 Windows 10 x64、Windows 10 22H2 x64 和 Windows 11 x64 机器上验收以下流程。Windows 11 上的构建或检查不代表已完成 Windows 10 实机验证；可用 `/NOREDIRECTIONGUARD` 在隔离测试中验证目录句柄保护分支。
 
 - 首次安装和自定义目录，核对快捷方式、`FocusAppService` 和普通用户启动。
 - 安装中取消，核对服务、程序文件和快捷方式的清理结果。

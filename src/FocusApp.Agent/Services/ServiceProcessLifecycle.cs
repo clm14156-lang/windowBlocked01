@@ -1,14 +1,16 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.ServiceProcess;
-using System.ComponentModel;
 
 namespace FocusApp.Agent.Services;
 
 internal static class ServiceProcessLifecycle
 {
+    private const string ServiceName = "FocusAppService";
+
     internal static void EnsureStarted()
     {
-        using var service = new ServiceController("FocusAppService");
+        using var service = new ServiceController(ServiceName);
         try { service.Refresh(); if (service.Status == ServiceControllerStatus.Running) return; }
         catch (InvalidOperationException error) when (error.InnerException is Win32Exception { NativeErrorCode: 1060 }) { return; }
         if (service.Status == ServiceControllerStatus.StopPending)
@@ -21,9 +23,38 @@ internal static class ServiceProcessLifecycle
     {
         if (processId <= 0 || processId == Environment.ProcessId)
             throw new InvalidOperationException("后台服务返回了无效的进程身份。");
+
+        using var service = new ServiceController(ServiceName);
+        if (await WaitForRegisteredServiceStopAsync(service, token)) return;
+
+        // The development launcher can run the service as a console process without registering it.
+        TrayExitDiagnostics.Record("wait-console-process", $"servicePid={processId}");
         Process process;
         try { process = Process.GetProcessById(processId); }
         catch (ArgumentException) { return; }
         using (process) await process.WaitForExitAsync(token);
+    }
+
+    private static async Task<bool> WaitForRegisteredServiceStopAsync(ServiceController service, CancellationToken token)
+    {
+        var registered = false;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                service.Refresh();
+                var status = service.Status;
+                if (!registered) TrayExitDiagnostics.Record("wait-scm-status", $"service={service.ServiceName} status={status}");
+                registered = true;
+                if (status == ServiceControllerStatus.Stopped) return true;
+                await Task.Delay(200, token).ConfigureAwait(false);
+            }
+        }
+        catch (InvalidOperationException error) when (error.InnerException is Win32Exception { NativeErrorCode: 1060 })
+        {
+            // SCM cannot finish removing a registered service while it is still running.
+            return registered;
+        }
     }
 }

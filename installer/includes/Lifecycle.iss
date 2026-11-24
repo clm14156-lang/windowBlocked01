@@ -146,15 +146,19 @@ begin
   ExtractTemporaryFile('FocusTime.ClientFiles.txt');
 end;
 
+function InitializeSetup: Boolean;
+begin
+  LifecycleDetail := PrepareDirectoryProtection;
+  Result := LifecycleDetail = '';
+  if not Result then SuppressibleMsgBox(LifecycleDetail, mbError, MB_OK, IDOK);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   try
-    if not DirectoryRedirectionGuardEnabled then
-    begin
-      Result := 'Windows 未能启用目录重定向保护，安装已停止。';
-      Exit;
-    end;
+    Result := PrepareDirectoryProtection;
+    if Result <> '' then Exit;
     PreparedDirectory := ExpandConstant('{app}');
     if (PlannedDirectory = '') or (CompareText(PreparedDirectory, PlannedDirectory) <> 0) then
     begin
@@ -258,6 +262,7 @@ begin
       SuppressibleMsgBox('安装清理未完成。请保存安装日志。' + #13#10 +
         LifecycleDetail + #13#10 + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
   ReleaseClient;
+  ReleaseDirectoryProtection;
   ReleaseClientParents(not Committed);
   if not WizardSilent then
   begin
@@ -270,10 +275,11 @@ function InitializeUninstall: Boolean;
 var
   Code: Cardinal;
 begin
-  if not DirectoryRedirectionGuardEnabled then
+  LifecycleDetail := PrepareDirectoryProtection;
+  if LifecycleDetail <> '' then
   begin
     Result := False;
-    SuppressibleMsgBox('Windows 未能启用目录重定向保护，卸载已停止。', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(LifecycleDetail, mbError, MB_OK, IDOK);
     Exit;
   end;
   UninstallLock := CreateInstallMutex(0, False, 'Global\FocusApp.Setup');
@@ -295,7 +301,6 @@ begin
     end;
   end;
   Result := LifecycleDetail = '';
-  if Result then Result := RunLifecycle('CheckUninstall', InstalledLifecycle, PreparedDirectory);
   if not Result then
     SuppressibleMsgBox('无法卸载专注时光。' + #13#10 + LifecycleDetail + #13#10 +
       '卸载日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
@@ -321,6 +326,7 @@ end;
 procedure DeinitializeUninstall;
 begin
   ReleaseClient;
+  ReleaseDirectoryProtection;
   ReleaseClientParents(False);
   if UninstallLock <> 0 then CloseDirectoryHandle(UninstallLock);
 end;

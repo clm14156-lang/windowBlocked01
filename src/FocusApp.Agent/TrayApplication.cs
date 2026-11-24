@@ -130,22 +130,27 @@ internal sealed class TrayApplication : IDisposable
         if (_disposed || _exiting) return;
         _exiting = true;
         _iconHost.SetExiting(true);
-        var exitCompleted = false;
+        var phase = "prepare";
+        var serviceExitCommitted = false;
         try
         {
+            TrayExitDiagnostics.Record(phase);
             _popup?.Dismiss();
             var ticket = await _stateClient.PrepareExitAsync();
+            TrayExitDiagnostics.Record(phase, $"allowed={ticket.Allowed} servicePid={ticket.ServiceProcessId}");
             if (!ticket.Allowed || _disposed)
             {
                 if (!_disposed) ShowExitFailure(ticket.Error ?? "强制专注期间暂无法退出，请在专注结束后重试。");
                 return;
             }
+            phase = "close-desktop";
             using var process = _desktopLauncher.FindRunningDesktop();
+            TrayExitDiagnostics.Record(phase, $"desktopPid={process?.Id}");
             if (process is not null)
             {
                 if (!await Task.Run(() => DesktopWindowCommands.TryRequestExit(process.Id)) && !process.HasExited)
                 {
-                    Trace.TraceWarning("Unable to request FocusTime desktop shutdown.");
+                    TrayExitDiagnostics.Record(phase, "Desktop did not accept the exit request.");
                     ShowExitFailure("桌面程序未接受退出请求，可能仍在强制专注或暂时无法响应。请在桌面窗口确认后重试。");
                     return;
                 }
@@ -153,20 +158,27 @@ internal sealed class TrayApplication : IDisposable
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 await process.WaitForExitAsync(timeout.Token);
             }
-            await _stateClient.StopServiceAsync(ticket);
-            exitCompleted = true;
+            phase = "commit-service-exit";
+            TrayExitDiagnostics.Record(phase, $"servicePid={ticket.ServiceProcessId}");
+            await _stateClient.CommitServiceExitAsync(ticket);
+            serviceExitCommitted = true;
+            phase = "wait-service-stop";
+            TrayExitDiagnostics.Record(phase, "Service acknowledged the exit request.");
+            await _stateClient.WaitForServiceStopAsync(ticket.ServiceProcessId);
+            phase = "close-tray";
+            TrayExitDiagnostics.Record(phase, "Service stop confirmed.");
             _iconHost.Dispose();
             _application.Shutdown();
         }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException
             or IpcConnectionException or IpcRemoteException or IpcProtocolException)
         {
-            Trace.TraceWarning($"FocusTime desktop did not exit: {error.Message}");
+            TrayExitDiagnostics.Record(phase, error: error);
             ShowExitFailure("程序尚未完成保存或后台服务停止，请稍后重试。\n" + error.Message);
         }
         finally
         {
-            if (!exitCompleted) await _stateClient.CancelExitAsync();
+            if (!serviceExitCommitted) await _stateClient.CancelExitAsync();
             _exiting = false;
             if (!_disposed) _iconHost.SetExiting(false);
         }
@@ -250,13 +262,15 @@ public sealed class TrayStateClient : IAsyncDisposable
             new(), TimeSpan.FromSeconds(15), _cts.Token);
     }
 
-    internal async Task StopServiceAsync(ApplicationExitTicket ticket)
-    {
-        await _client.SendAsync<ApplicationExitCommand, EmptyPayload>(ApplicationExitIpc.Commit,
+    internal Task CommitServiceExitAsync(ApplicationExitTicket ticket) =>
+        _client.SendAsync<ApplicationExitCommand, EmptyPayload>(ApplicationExitIpc.Commit,
             new(ticket.Ticket), RequestTimeout, _cts.Token);
+
+    internal async Task WaitForServiceStopAsync(int serviceProcessId)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        await _waitForServiceExit(ticket.ServiceProcessId, timeout.Token);
+        await _waitForServiceExit(serviceProcessId, timeout.Token);
     }
 
     internal async Task CancelExitAsync()
@@ -264,7 +278,7 @@ public sealed class TrayStateClient : IAsyncDisposable
         if (!_client.IsConnected) return;
         try { await _client.SendAsync<EmptyPayload, EmptyPayload>(ApplicationExitIpc.Cancel, new(), RequestTimeout, _cts.Token); }
         catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException or OperationCanceledException or ObjectDisposedException)
-        { Trace.TraceWarning("Unable to cancel exit reservation: {0}", error.Message); }
+        { TrayExitDiagnostics.Record("cancel", error: error); }
     }
 
     internal async Task<bool> CheckForcedExitAsync()
