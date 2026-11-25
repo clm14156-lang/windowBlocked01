@@ -30,6 +30,59 @@ $clientBackup = Join-Path $TransactionDirectory 'client'
 $serviceBackup = Join-Path $TransactionDirectory 'service'
 $stagedService = Join-Path $TransactionDirectory 'service-staging'
 $stagedClient = Join-Path $TransactionDirectory 'client-staging'
+$dataProgress = Join-Path $TransactionDirectory 'data-maintenance.stage'
+
+function Invoke-StagedDataPreflight {
+    $executable = Join-Path $stagedService 'FocusApp.Service.exe'
+    if (![IO.File]::Exists($executable)) { throw 'FOCUSTIME_DATA_MAINTENANCE: Staged preflight helper is missing.' }
+    $start = [Diagnostics.ProcessStartInfo]::new($executable, '--service-data-maintenance Preflight')
+    $start.WorkingDirectory = $stagedService
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $helper = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $helper.StandardOutput.ReadToEndAsync()
+        $stderr = $helper.StandardError.ReadToEndAsync()
+        $helper.WaitForExit()
+        $output = ($stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()).Trim()
+        if ($output) { [Console]::WriteLine($output) }
+        if ($helper.ExitCode -ne 0) { throw "FOCUSTIME_DATA_MAINTENANCE: Preflight failed (exit $($helper.ExitCode)). $output" }
+    } finally { $helper.Dispose() }
+}
+
+function Test-RecoverableServiceInstall($Service) {
+    # Only an administrator-protected, standard-path, stopped LocalSystem payload
+    # may be resumed without an Inno registration. Never adopt a running/foreign service.
+    if (!$Service -or $Service.PathName -ne $servicePath -or $Service.StartMode -ne 'Disabled' -or
+        $Service.State -ne 'Stopped' -or $Service.StartName -notin 'LocalSystem', 'NT AUTHORITY\SYSTEM') { return $false }
+    Assert-FocusAppInstallDirectory $serviceRoot
+    $manifest = Join-Path $serviceRoot $manifestName
+    if (![IO.File]::Exists($manifest)) { return $false }
+    $files = @(Get-PayloadFiles $manifest)
+    foreach ($required in 'FocusApp.Service.exe', 'FocusApp.Service.dll', 'FocusApp.Service.deps.json', 'FocusApp.Service.runtimeconfig.json') {
+        if ($required -notin $files -or ![IO.File]::Exists((Join-Path $serviceRoot $required))) { return $false }
+    }
+    $allowed = @($files) + $manifestName + @('InstallerLifecycle.ps1', 'FocusAppInstallDirectory.ps1', 'Launch-FocusApp.ps1')
+    foreach ($file in Get-ChildItem -LiteralPath $serviceRoot -File -Recurse -Force) {
+        $relative = $file.FullName.Substring($serviceRoot.Length + 1)
+        if ($relative -notin $allowed -and $relative -notmatch '^unins\d+\.(exe|dat|msg)$') { return $false }
+    }
+    $version = [version]([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $serviceRoot 'FocusApp.Service.exe')).ProductVersion.Split('+')[0])
+    if ($ReleaseVersion -and $version -gt $ReleaseVersion) { throw "FOCUSTIME_DOWNGRADE: $version" }
+    return $true
+}
+
+function Test-DataMaintenanceMayHaveChanged($State) {
+    if (!$State.DataMaintenanceStarted) { return $false }
+    if (![IO.File]::Exists($dataProgress)) { return $true }
+    # A torn/unknown progress record is conservative. Only the explicit pre-data
+    # marker authorizes restoring the old service's start policy after rollback.
+    return [IO.File]::ReadAllText($dataProgress).Trim() -ne 'NotStarted'
+}
 
 function Get-OwnedService {
     $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
@@ -113,13 +166,26 @@ function Stop-OwnedServiceForMaintenance {
         # A recovery action already queued by SCM can restart a manually stopped service.
         Set-Service -Name $serviceName -StartupType Disabled
     }
+    # Capture the actual process before stopping; SCM Stopped can precede process
+    # teardown and does not prove that native SQLite pools/mappings were released.
+    $serviceProcess = if ($service.ProcessId) {
+        try { Get-Process -Id $service.ProcessId -ErrorAction Stop }
+        catch [Microsoft.PowerShell.Commands.ProcessCommandException] { $null }
+    } else { $null }
     $controller = New-ServiceController
     try {
         $status = $controller.get_Status()
-        if ($status -eq 'Stopped') { return }
-        if ($status -ne 'StopPending') { $controller.Stop() }
-        $controller.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
-    } finally { $controller.Dispose() }
+        if ($status -ne 'Stopped') {
+            if ($status -ne 'StopPending') { $controller.Stop() }
+            $controller.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(25))
+        }
+        if ($serviceProcess -and !$serviceProcess.WaitForExit(30000)) {
+            throw 'FOCUSTIME_DATA_BUSY: Service process has not exited; no data migration was started.'
+        }
+    } finally {
+        $controller.Dispose()
+        if ($serviceProcess) { $serviceProcess.Dispose() }
+    }
 }
 
 function Wait-OwnedServiceRemoval {
@@ -452,15 +518,17 @@ try {
             }
 
             Assert-FocusAppInstallParent $serviceRoot
+            $service = Get-OwnedService
             $serviceDirectoryExists = Test-FocusAppDirectoryPath $serviceRoot
+            $recovering = $false
             if ($serviceDirectoryExists) {
                 Assert-FocusAppInstallDirectory $serviceRoot
                 if (!$upgrade -and (Get-ChildItem -LiteralPath $serviceRoot -Force | Select-Object -First 1)) {
-                    throw "FOCUSTIME_OCCUPIED_PATH: $serviceRoot"
+                    $recovering = Test-RecoverableServiceInstall $service
+                    if (!$recovering) { throw "FOCUSTIME_OCCUPIED_PATH: $serviceRoot" }
                 }
             }
-            $service = Get-OwnedService
-            if ($service -and !$upgrade) { throw "FOCUSTIME_FOREIGN_SERVICE: $($service.PathName)" }
+            if ($service -and !$upgrade -and !$recovering) { throw "FOCUSTIME_FOREIGN_SERVICE: $($service.PathName)" }
 
             New-Item -ItemType Directory -Path $TransactionDirectory -Force | Out-Null
             $previousFiles = @()
@@ -482,18 +550,25 @@ try {
                     Copy-InstallTree $serviceRoot $serviceBackup
                 }
             }
+            if ($recovering) {
+                $previousServiceFiles = @(Get-PayloadFiles (Join-Path $serviceRoot $manifestName))
+                Copy-InstallTree $serviceRoot $serviceBackup
+            }
             $state = [pscustomobject]@{
                 Root = $installRoot
                 UserDeployment = [bool]$UserDeployment
                 PreviousClientLocation = $clientDeployment.ClientLocation
                 PreviousClientVolume = $clientDeployment.ClientVolume
                 Upgrade = $upgrade
+                Recovering = $recovering
                 HadService = [bool]$service
                 WasRunning = $service -and $service.State -eq 'Running'
                 StartMode = if ($service) { $service.StartMode } else { '' }
                 DelayedAutoStart = $service -and (Test-DelayedAutoStart $service)
                 PreviousServiceDacl = if ($service) { Get-FocusAppServiceDacl $serviceName } else { $null }
                 PreviousServicePath = if ($service) { $service.PathName } else { $null }
+                PreviousServiceAccount = if ($service) { $service.StartName } else { $null }
+                DataMaintenanceStarted = $false
                 PreviousFiles = $previousFiles
                 PreviousServiceFiles = $previousServiceFiles
                 LegacyUninstaller = $legacyUninstaller
@@ -535,6 +610,7 @@ try {
                 Assert-FocusAppInstallDirectory $installRoot -Client
             }
             Assert-FocusAppInstallDirectory $serviceRoot
+            Invoke-StagedDataPreflight
             Assert-ClientsClosed
             $state.MaintenanceStarted = $true
             $state | Export-Clixml -LiteralPath $journal
@@ -554,7 +630,10 @@ try {
                 }
                 Copy-InstallTree $stagedService $serviceRoot
                 [Console]::WriteLine('FOCUSTIME_SERVICE_REGISTER')
-                & $ServiceScript -InstallDirectory $serviceRoot -PreviousBinaryPath $legacyServicePath
+                $state.DataMaintenanceStarted = $true
+                $state | Export-Clixml -LiteralPath $journal
+                [IO.File]::WriteAllText($dataProgress, 'NotStarted')
+                & $ServiceScript -InstallDirectory $serviceRoot -PreviousBinaryPath $legacyServicePath -MaintenanceProgressFile $dataProgress
                 [Console]::WriteLine('FOCUSTIME_SERVICE_VERIFY')
                 Confirm-ServiceReady
             } catch {
@@ -595,14 +674,14 @@ try {
                     Assert-FocusAppInstallDirectory $installRoot -Client
                     Copy-InstallTree $clientBackup $installRoot
                 }
-                if ([IO.Directory]::Exists($serviceBackup)) {
-                    Assert-FocusAppInstallDirectory $serviceRoot
-                    Copy-InstallTree $serviceBackup $serviceRoot
-                }
             } elseif ($state.CreatedClient -and (Test-FocusAppDirectoryPath $installRoot) -and
                 !(Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
                 Assert-FocusAppInstallDirectory $installRoot -Client
                 [IO.Directory]::Delete($installRoot)
+            }
+            if ($state.MaintenanceStarted -and [IO.Directory]::Exists($serviceBackup)) {
+                Assert-FocusAppInstallDirectory $serviceRoot
+                Copy-InstallTree $serviceBackup $serviceRoot
             }
             if ($state.OriginalClientSecurity -and !(Test-FocusAppDirectoryPath $installRoot)) {
                 $security = [Security.AccessControl.DirectorySecurity]::new()
@@ -629,8 +708,16 @@ try {
                 if ((Get-FocusAppServiceDacl $serviceName) -ne $state.PreviousServiceDacl) {
                     Set-FocusAppServiceDacl $serviceName $state.PreviousServiceDacl
                 }
-                Restore-ServiceStartMode $state.StartMode $state.DelayedAutoStart
-                if ($state.WasRunning) { Start-Service -Name $serviceName }
+                if (Test-DataMaintenanceMayHaveChanged $state) {
+                    # The new service may already have written/schema-migrated data.
+                    # Do not start an older binary or restore a non-System identity
+                    # against it. Retain both trees and require the installer to repair.
+                    Set-Service -Name $serviceName -StartupType Disabled
+                    [Console]::WriteLine('FOCUSTIME_DATA_REPAIR_REQUIRED: Original data retained; service remains disabled until repair verifies the data and LocalSystem account.')
+                } else {
+                    Restore-ServiceStartMode $state.StartMode $state.DelayedAutoStart
+                    if ($state.WasRunning) { Start-Service -Name $serviceName }
+                }
             }
         }
         'Uninstall' {

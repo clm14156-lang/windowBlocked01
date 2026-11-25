@@ -78,7 +78,8 @@ begin
       LifecycleDetail := LifecycleDetail + MessageText;
       Exit;
     end;
-    MessageText := ErrorDetail(Detail, 'PATH', '请输入本地磁盘下的有效文件夹路径，目录名不能包含保留名称或非法字符。');
+    MessageText := ErrorDetail(Detail, 'DATA_MAINTENANCE', '服务数据准备失败，原始数据和可用的恢复记录已保留。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH', '请输入本地磁盘下的有效文件夹路径，目录名不能包含保留名称或非法字符。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'VOLUME', '磁盘未就绪，或这是网络映射盘、虚拟盘符。请选择已挂载的本地卷。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'FILESYSTEM', '此文件系统不支持本安装器需要的目录权限。请选择 NTFS 或 ReFS。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'REPARSE', '路径中有符号链接、目录联接点或卷挂载点。请选择实际目录。');
@@ -262,11 +263,12 @@ begin
     if LifecycleDetail = '' then
     begin
       PreparingStarted := True;
+      ShowServiceStagingProgress;
+      if ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount} then
+        LifecycleDetail := '后台服务文件释放不完整。请重新获取安装包。';
       if UserClientMode then
       begin
-        ShowServiceStagingProgress;
-        if (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount}) or
-           (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\client-staging\*') <> {#ClientFileCount}) or
+        if (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\client-staging\*') <> {#ClientFileCount}) or
            ({#ClientFileCount} = 0) then
           LifecycleDetail := '客户端或服务文件释放不完整。请重新获取安装包。';
       end;
@@ -290,9 +292,7 @@ begin
   try
     try
       ShowServiceStagingProgress;
-      { Inno extracts into its protected temporary directory before Windows starts the service. }
-      if not UserClientMode and (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount}) then
-        RaiseException('后台服务文件释放不完整。请重新获取安装包。');
+      { The service payload was staged and preflighted before stopping the old service. }
       if not CancelRequested then Applied := RunLifecycle('Install', TemporaryLifecycle, PreparedDirectory);
       if Applied and UserClientMode and not CancelRequested then
       begin

@@ -11,6 +11,8 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         var installed = WindowsServiceHelpers.IsWindowsService();
+        if (!installed && args is [ServiceDataMigration.Command, var maintenanceAction])
+            return ServiceDataMigration.Run(maintenanceAction);
         if (!installed && args is [UserClientDeployment.Command, .. var userDeployment])
             return UserClientDeployment.Run(userDeployment);
         if (!installed && args is [InteractiveClientDeployment.Command, .. var interactiveDeployment])
@@ -23,8 +25,14 @@ internal static class Program
         {
             options.ServiceName = "FocusAppService";
         });
+        if (installed)
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (identity.User != ServiceDataDirectory.SystemAccount)
+                throw new UnauthorizedAccessException("FocusAppService 必须使用 LocalSystem 账户运行。");
+        }
         var dataRoot = installed
-            ? ServiceDataDirectory.Prepare(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FocusApp"))
+            ? ServiceDataDirectory.Prepare(ServiceDataDirectory.ApplicationPath)
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FocusApp", "DevData");
         builder.Services.AddSingleton<ILocalDataPathProvider>(new LocalDataPathProvider(dataRoot));
         builder.Services.AddSingleton<IAccessControlExecutionHostFactory, AccessControlExecutionHostFactory>();

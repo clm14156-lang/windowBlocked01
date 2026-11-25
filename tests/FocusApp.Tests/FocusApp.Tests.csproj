@@ -9,6 +9,7 @@
     <!-- Native popup checks use mouse capture across separate STA dispatchers. -->
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport" Value="true" />
     <Compile Include="..\..\installer\tests\ReleaseSecurityTests.cs" Link="ReleaseSecurityTests.cs" />
+    <Compile Include="..\..\installer\tests\ServiceDataMigrationTests.cs" Link="ServiceDataMigrationTests.cs" />
   </ItemGroup>
 
   <ItemGroup>
