@@ -1,13 +1,13 @@
 using System.Diagnostics;
 using System.IO;
-using FocusApp.Contracts;
 
-namespace FocusApp.Agent.Services;
+namespace FocusApp.Contracts;
 
-internal static class ClientProcessShutdown
+public static class ClientProcessShutdown
 {
-    internal static async Task<int> RunAsync()
+    public static async Task<int> RunAsync(string installDirectory)
     {
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
         using var self = Process.GetCurrentProcess();
         var processes = new List<Process>();
         try
@@ -21,8 +21,7 @@ internal static class ClientProcessShutdown
                     if (process.HasExited) { process.Dispose(); continue; }
                     var path = process.MainModule?.FileName;
                     if (path is null) throw new InvalidOperationException($"Cannot determine executable path for PID {process.Id}.");
-                    if (!string.Equals(Path.GetDirectoryName(path)?.TrimEnd(Path.DirectorySeparatorChar),
-                        AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(Path.GetDirectoryName(path), directory, StringComparison.OrdinalIgnoreCase))
                     { process.Dispose(); continue; }
                     processes.Add(process);
                 }

@@ -11,7 +11,8 @@ param(
     [version]$ReleaseVersion,
     [string]$ServiceScript,
     [string]$PayloadManifest,
-    [long]$TemporaryBytes
+    [long]$TemporaryBytes,
+    [switch]$UserDeployment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,12 +22,14 @@ $serviceName = 'FocusAppService'
 $manifestName = 'FocusTime.InstallManifest.txt'
 $versionName = 'FocusTime.ReleaseVersion.txt'
 $registryPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9ED4ACF8-F19E-4DFD-863D-38E7CA3DEA62}_is1'
+$deploymentRegistryPath = 'HKLM:\SOFTWARE\FocusTime\Deployments\{9ED4ACF8-F19E-4DFD-863D-38E7CA3DEA62}'
 . (Join-Path $PSScriptRoot 'FocusAppInstallDirectory.ps1')
 
 $journal = Join-Path $TransactionDirectory 'state.clixml'
 $clientBackup = Join-Path $TransactionDirectory 'client'
 $serviceBackup = Join-Path $TransactionDirectory 'service'
 $stagedService = Join-Path $TransactionDirectory 'service-staging'
+$stagedClient = Join-Path $TransactionDirectory 'client-staging'
 
 function Get-OwnedService {
     $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
@@ -47,7 +50,7 @@ function Assert-ClientsClosed {
 function Get-InstalledClientProcesses {
     foreach ($process in Get-CimInstance Win32_Process -Filter "Name='FocusApp.Desktop.exe' OR Name='FocusApp.Agent.exe'") {
         if (!$process.ExecutablePath) { throw "FOCUSTIME_ACCESS: Cannot inspect client PID=$($process.ProcessId) Session=$($process.SessionId)." }
-        if ([string]::Equals([IO.Path]::GetDirectoryName($process.ExecutablePath), $installRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        if ([IO.Path]::GetDirectoryName($process.ExecutablePath) -in @($installRoot, $protectedClient)) {
             $process
         }
     }
@@ -62,8 +65,8 @@ function Request-ClientsExit {
         $detail = ($otherSessions | ForEach-Object { "$($_.Name) PID=$($_.ProcessId) Session=$($_.SessionId) Path=$($_.ExecutablePath)" }) -join ' | '
         throw "FOCUSTIME_CLIENTS_OTHER_SESSION: $detail"
     }
-    $agent = Join-Path $installRoot 'FocusApp.Agent.exe'
-    if (![IO.File]::Exists($agent)) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit helper is missing: $agent" }
+    $exitHelper = Join-Path $serviceRoot 'FocusApp.Service.exe'
+    if (![IO.File]::Exists($exitHelper)) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit helper is missing: $exitHelper" }
     if ($clients.Name -contains 'FocusApp.Agent.exe') {
         $service = Get-OwnedService
         if ($service -and $service.State -eq 'Stopped' -and $service.StartMode -in 'Auto', 'Manual') {
@@ -72,8 +75,17 @@ function Request-ClientsExit {
             Confirm-ServiceReady
         }
     }
-    $start = [Diagnostics.ProcessStartInfo]::new($agent, '--exit-for-uninstall')
-    $start.WorkingDirectory = $installRoot
+    # Notify the existing client windows. Their save and exit run under the
+    # client's own token, without launching code from the client directory.
+    foreach ($clientDirectory in ($clients | ForEach-Object { [IO.Path]::GetDirectoryName($_.ExecutablePath) } | Select-Object -Unique)) {
+        Invoke-ClientExitHelper $exitHelper $clientDirectory
+    }
+    Assert-ClientsClosed
+}
+
+function Invoke-ClientExitHelper([string]$Executable, [string]$Directory) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable, ('--request-client-exit "' + $Directory + '"'))
+    $start.WorkingDirectory = $serviceRoot
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -87,7 +99,6 @@ function Request-ClientsExit {
         if ($output) { [Console]::WriteLine($output.Trim()) }
         if ($helper.ExitCode -ne 0) { throw "FOCUSTIME_CLIENTS_RUNNING: Exit request failed ($($helper.ExitCode)). $output" }
     } finally { $helper.Dispose() }
-    Assert-ClientsClosed
 }
 
 function New-ServiceController {
@@ -131,9 +142,26 @@ function Wait-OwnedServiceRemoval {
     } finally { $controller.Dispose() }
 }
 
+function Test-DelayedAutoStart($Service) {
+    if ($Service.StartMode -ne 'Auto') { return $false }
+    $settings = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+    $settings.DelayedAutoStart -eq 1
+}
+
+function Restore-ServiceStartMode([string]$Mode, [bool]$DelayedAutoStart) {
+    if ($Mode -eq 'Auto' -and $DelayedAutoStart) {
+        & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') config $serviceName 'start=' 'delayed-auto' | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Could not restore delayed automatic start for $serviceName." }
+        return
+    }
+    if ($Mode -eq 'Auto') { $Mode = 'Automatic' }
+    Set-Service -Name $serviceName -StartupType $Mode
+}
+
 function Remove-OwnedService([switch]$RestoreStartOnFailure) {
     $service = Get-OwnedService
     if ($service) {
+        $delayed = $RestoreStartOnFailure -and (Test-DelayedAutoStart $service)
         try {
             Stop-OwnedServiceForMaintenance
             & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete $serviceName | Out-Host
@@ -146,8 +174,7 @@ function Remove-OwnedService([switch]$RestoreStartOnFailure) {
                 if ($RestoreStartOnFailure -and $service.StartMode -ne 'Disabled') {
                     $remaining = Get-OwnedService
                     if ($remaining -and $remaining.StartMode -eq 'Disabled') {
-                        $startMode = if ($service.StartMode -eq 'Auto') { 'Automatic' } else { $service.StartMode }
-                        Set-Service -Name $serviceName -StartupType $startMode
+                        Restore-ServiceStartMode $service.StartMode $delayed
                     }
                 }
                 throw $failure
@@ -253,9 +280,11 @@ function Confirm-ServiceReady {
     try { $pipe.Connect(6000) } finally { $pipe.Dispose() }
 }
 
-function Remove-StartupEntries {
+function Remove-StartupEntries([string]$Replacement) {
     $agent = Join-Path $installRoot 'FocusApp.Agent.exe'
+    $protectedAgent = Join-Path $protectedClient 'FocusApp.Agent.exe'
     $commands = @('"' + $agent + '" --autostart'; '"' + $agent + '"'; $agent)
+    if (!$Replacement) { $commands += @('"' + $protectedAgent + '" --autostart'; '"' + $protectedAgent + '"'; $protectedAgent) }
     $users = [Microsoft.Win32.Registry]::Users
     $failures = [Collections.Generic.List[string]]::new()
     foreach ($sid in $users.GetSubKeyNames()) {
@@ -275,9 +304,12 @@ function Remove-StartupEntries {
                 # The value may have been removed or changed since opening the read-only key.
                 $entry = $key.GetValue('FocusApp', $null)
                 if ($entry -is [string] -and $entry -in $commands) {
-                    $key.DeleteValue('FocusApp', $false)
-                    $entry = $key.GetValue('FocusApp', $null)
-                    if ($entry -is [string] -and $entry -in $commands) { throw 'The startup value remains after removal.' }
+                    if ($Replacement) { $key.SetValue('FocusApp', ('"' + $Replacement + '" --autostart')) }
+                    else {
+                        $key.DeleteValue('FocusApp', $false)
+                        $entry = $key.GetValue('FocusApp', $null)
+                        if ($entry -is [string] -and $entry -in $commands) { throw 'The startup value remains after removal.' }
+                    }
                 }
             } finally { $key.Dispose() }
         } catch {
@@ -321,6 +353,15 @@ function Assert-InstallPathLength([string]$Root, [string]$Manifest) {
     }
 }
 
+function Get-LegacyUninstaller([string]$Command, [string]$Root) {
+    if ($Command -notmatch '^\s*"([^"\r\n]+)"(?:\s+[^\r\n]*)?$') { return }
+    $path = $Matches[1]
+    if ([IO.Path]::GetFileName($path) -match '^unins\d+\.exe$' -and
+        [string]::Equals($path, (Join-Path $Root ([IO.Path]::GetFileName($path))), [StringComparison]::OrdinalIgnoreCase)) {
+        $path
+    }
+}
+
 function Stop-AndRestoreService($State) {
     if (!$State.HadService) {
         Remove-OwnedService
@@ -336,58 +377,75 @@ function Stop-AndRestoreService($State) {
 
 try {
     if ($Action -eq 'Rollback' -and ![IO.File]::Exists($journal)) { exit 0 }
-    $installRoot = Get-FocusAppInstallPath $InstallDirectory
+    $selectedDrive = $Action -eq 'Plan' -and $InstallDirectory -match '^[A-Za-z]:\\?$'
+    $requestedPath = if ($selectedDrive) { $InstallDirectory.TrimEnd('\') + '\FocusApp' } else { $InstallDirectory }
+    $installRoot = Get-FocusAppInstallPath $requestedPath -UserVolumes:($Action -eq 'Plan' -or $UserDeployment)
     $serviceRoot = Get-FocusAppInstallPath (Get-FocusAppServiceDirectory)
+    $protectedClient = Join-Path $serviceRoot 'ClientRuntime'
+    $clientDeployment = Get-ItemProperty -LiteralPath $deploymentRegistryPath -ErrorAction SilentlyContinue
     $servicePath = '"' + (Join-Path $serviceRoot 'FocusApp.Service.exe') + '"'
     $legacyServicePath = $null
-    if ($Action -in 'Install', 'Commit', 'Rollback') {
+    if ($Action -in 'Verify', 'Install', 'Commit', 'Rollback') {
         $state = Import-Clixml -LiteralPath $journal
         if ($state.Root -ne $installRoot) { throw 'Installation transaction directory mismatch.' }
+        if ([bool]$state.UserDeployment -ne [bool]$UserDeployment) { throw 'Client deployment mode changed during installation.' }
         $legacyServicePath = $state.PreviousServicePath
     }
     switch ($Action) {
         'Plan' {
             $registration = Get-ItemProperty -LiteralPath $registryPath -ErrorAction SilentlyContinue
             $installedPath = $registration.'Inno Setup: App Path'
+            $registeredUserPath = $clientDeployment.ClientLocation
+            if ($registeredUserPath) { $installedPath = $registeredUserPath }
             if ($installedPath) {
                 if ($installRoot -ne $installedPath.TrimEnd('\')) { throw "FOCUSTIME_RELOCATION: $installedPath" }
                 [Console]::WriteLine('FOCUSTIME_UPGRADE')
-            } elseif ((Test-FocusAppDirectoryPath $installRoot) -and
-                (Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
-                # Use a dedicated child in an occupied folder so that no pre-existing file can be overwritten.
-                $installRoot = Join-Path $installRoot 'FocusApp'
+            }
+
+            $useUserDeployment = $true
+            try {
+                $exists = Test-FocusAppDirectoryPath $installRoot
+                if (!$installedPath -and !$selectedDrive -and $exists -and
+                    (Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
+                    $installRoot = Join-Path $installRoot 'FocusApp'
+                    $null = Test-FocusAppDirectoryPath $installRoot
+                }
+                $useUserDeployment = $registeredUserPath -or !(Test-FocusAppProtectedClientPath $installRoot)
+            } catch [UnauthorizedAccessException], [Security.SecurityException] {
+                # An administrator from another account may not be able to inspect the
+                # original user's location. The non-elevated worker will validate it.
             }
             if ($installRoot -eq $serviceRoot -or
                 $installRoot.StartsWith($serviceRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
                 throw "FOCUSTIME_RESERVED: $installRoot"
             }
-            $null = Test-FocusAppDirectoryPath $installRoot
-            Assert-InstallPathLength $installRoot $PayloadManifest
+            $payloadRoot = if ($useUserDeployment) { Join-Path $installRoot 'FocusTime.Client' } else { $installRoot }
+            Assert-InstallPathLength $payloadRoot $PayloadManifest
+            if ($useUserDeployment) { [Console]::WriteLine('FOCUSTIME_USER_CLIENT') }
             [Console]::WriteLine('FOCUSTIME_TARGET: ' + $installRoot)
         }
         'Prepare' {
+            if (!$UserDeployment) { Assert-FocusAppInstallParent $installRoot -ClientAncestors }
             Assert-ClientsClosed
             $registration = Get-ItemProperty -LiteralPath $registryPath -ErrorAction SilentlyContinue
             $installedPath = $registration.'Inno Setup: App Path'
+            if ($clientDeployment.ClientLocation) { $installedPath = $clientDeployment.ClientLocation }
             $upgrade = [bool]$installedPath
-            $existing = Test-FocusAppDirectoryPath $installRoot
+            $existing = !$UserDeployment -and (Test-FocusAppDirectoryPath $installRoot)
             $clientManifest = Join-Path $installRoot $manifestName
             $legacyUninstaller = $null
 
             if ($upgrade) {
                 if ($installRoot -ne $installedPath.TrimEnd('\')) { throw "FOCUSTIME_RELOCATION: $installedPath" }
-                Assert-FocusAppInstallDirectory $installRoot -Client
-                $installedVersion = [version](Get-Content -Raw -LiteralPath (Join-Path $installRoot $versionName)).Trim()
+                if (!$UserDeployment) { Assert-FocusAppInstallDirectory $installRoot -Client }
+                $installedVersion = if ($UserDeployment) { [version]$registration.DisplayVersion }
+                    else { [version](Get-Content -Raw -LiteralPath (Join-Path $installRoot $versionName)).Trim() }
                 if ($ReleaseVersion -lt $installedVersion) { throw "FOCUSTIME_DOWNGRADE: $installedVersion" }
                 if ($installedVersion -lt [version]'0.1.3') {
                     # Only a registered legacy installation can authorize migrating an existing service.
                     Assert-FocusAppInstallDirectory $installRoot
                     $legacyServicePath = '"' + (Join-Path $installRoot 'FocusApp.Service.exe') + '"'
-                    $previousUninstaller = ([string]$registration.UninstallString).Trim('"')
-                    if ([IO.Path]::GetDirectoryName($previousUninstaller) -eq $installRoot -and
-                        [IO.Path]::GetFileName($previousUninstaller) -match '^unins\d+\.exe$') {
-                        $legacyUninstaller = $previousUninstaller
-                    }
+                    $legacyUninstaller = Get-LegacyUninstaller $registration.UninstallString $installRoot
                 }
             } elseif ($existing -and (Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
                 throw "FOCUSTIME_OCCUPIED_PATH: $installRoot"
@@ -408,14 +466,16 @@ try {
             $previousFiles = @()
             $previousServiceFiles = @()
             if ($upgrade) {
-                $backupBytes = Get-BackupSize $installRoot
+                $backupBytes = if ($UserDeployment) { 0 } else { Get-BackupSize $installRoot }
                 if ($serviceDirectoryExists) { $backupBytes += Get-BackupSize $serviceRoot }
                 $temporaryDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($TransactionDirectory))
                 if ($temporaryDrive.AvailableFreeSpace -lt ($TemporaryBytes + $backupBytes)) {
                     throw "FOCUSTIME_DISK_SPACE: $($temporaryDrive.Name)"
                 }
-                $previousFiles = @(Get-PayloadFiles $clientManifest)
-                Copy-InstallTree $installRoot $clientBackup
+                if (!$UserDeployment) {
+                    $previousFiles = @(Get-PayloadFiles $clientManifest)
+                    Copy-InstallTree $installRoot $clientBackup
+                }
                 if ($serviceDirectoryExists) {
                     $serviceManifest = Join-Path $serviceRoot $manifestName
                     if ([IO.File]::Exists($serviceManifest)) { $previousServiceFiles = @(Get-PayloadFiles $serviceManifest) }
@@ -424,10 +484,15 @@ try {
             }
             $state = [pscustomobject]@{
                 Root = $installRoot
+                UserDeployment = [bool]$UserDeployment
+                PreviousClientLocation = $clientDeployment.ClientLocation
+                PreviousClientVolume = $clientDeployment.ClientVolume
                 Upgrade = $upgrade
                 HadService = [bool]$service
                 WasRunning = $service -and $service.State -eq 'Running'
                 StartMode = if ($service) { $service.StartMode } else { '' }
+                DelayedAutoStart = $service -and (Test-DelayedAutoStart $service)
+                PreviousServiceDacl = if ($service) { Get-FocusAppServiceDacl $serviceName } else { $null }
                 PreviousServicePath = if ($service) { $service.PathName } else { $null }
                 PreviousFiles = $previousFiles
                 PreviousServiceFiles = $previousServiceFiles
@@ -437,9 +502,10 @@ try {
                 OriginalClientSecurity = if ($existing -and !$upgrade) {
                     (Get-Acl -LiteralPath $installRoot).GetSecurityDescriptorBinaryForm()
                 } else { $null }
+                MaintenanceStarted = $false
             }
             $state | Export-Clixml -LiteralPath $journal
-            if (!$upgrade) {
+            if (!$upgrade -and !$UserDeployment) {
                 if ($existing) { [IO.Directory]::Delete($installRoot) }
                 [IO.Directory]::CreateDirectory($installRoot, (Get-FocusAppProtectedDirectorySecurity)) | Out-Null
                 $state.CreatedClient = $true
@@ -450,17 +516,42 @@ try {
                 $state.CreatedServiceDirectory = $true
                 $state | Export-Clixml -LiteralPath $journal
             }
-            Stop-OwnedServiceForMaintenance
+            if ($UserDeployment) {
+                $volumeIdentity = Get-FocusAppVolumeIdentity $installRoot
+                if (!$volumeIdentity -or ($clientDeployment.ClientVolume -and $volumeIdentity -ne $clientDeployment.ClientVolume)) {
+                    throw "FOCUSTIME_VOLUME: $installRoot"
+                }
+                foreach ($stage in $stagedService,$stagedClient) {
+                    if (!(Assert-FocusAppPlainDirectory $stage)) { throw "Missing protected installer payload: $stage" }
+                    Set-Acl -LiteralPath $stage -AclObject (Get-FocusAppProtectedDirectorySecurity)
+                }
+                [Console]::WriteLine('FOCUSTIME_USER_VOLUME: ' + $volumeIdentity)
+                [Console]::WriteLine('FOCUSTIME_USER_TRANSACTION: ' + [guid]::NewGuid().ToString('N'))
+            }
         }
         'Verify' {
-            Assert-FocusAppInstallDirectory $installRoot -Client
+            if (!$UserDeployment) {
+                Assert-FocusAppInstallParent $installRoot -ClientAncestors
+                Assert-FocusAppInstallDirectory $installRoot -Client
+            }
             Assert-FocusAppInstallDirectory $serviceRoot
+            Assert-ClientsClosed
+            $state.MaintenanceStarted = $true
+            $state | Export-Clixml -LiteralPath $journal
+            Stop-OwnedServiceForMaintenance
         }
         'Install' {
-            Assert-FocusAppInstallDirectory $installRoot -Client
+            if (!$UserDeployment) { Assert-FocusAppInstallDirectory $installRoot -Client }
             Assert-FocusAppInstallDirectory $serviceRoot
             try {
                 [Console]::WriteLine('FOCUSTIME_SERVICE_COPY')
+                if ($UserDeployment) {
+                    # Runtime files come from the installer, never from the user's volume.
+                    Copy-InstallTree $stagedClient (Join-Path $stagedService 'ClientRuntime')
+                    $runtimeFiles = @(Get-PayloadFiles (Join-Path $stagedClient $manifestName)) + $manifestName
+                    $runtimeFiles | ForEach-Object { 'ClientRuntime\' + $_ } |
+                        Add-Content -LiteralPath (Join-Path $stagedService $manifestName) -Encoding UTF8
+                }
                 Copy-InstallTree $stagedService $serviceRoot
                 [Console]::WriteLine('FOCUSTIME_SERVICE_REGISTER')
                 & $ServiceScript -InstallDirectory $serviceRoot -PreviousBinaryPath $legacyServicePath
@@ -473,15 +564,17 @@ try {
             }
         }
         'Commit' {
-            Assert-FocusAppInstallDirectory $installRoot -Client
+            if (!$UserDeployment) { Assert-FocusAppInstallDirectory $installRoot -Client }
             Assert-FocusAppInstallDirectory $serviceRoot
             foreach ($part in @(
                 @{ Root = $installRoot; Before = $state.PreviousFiles }
                 @{ Root = $serviceRoot; Before = $state.PreviousServiceFiles }
             )) {
+                if ($UserDeployment -and $part.Root -eq $installRoot) { continue }
                 $current = @(Get-PayloadFiles (Join-Path $part.Root $manifestName))
                 Remove-PayloadFiles $part.Root @($part.Before | Where-Object { $_ -notin $current })
             }
+            if ($UserDeployment) { Remove-StartupEntries -Replacement (Join-Path $protectedClient 'FocusApp.Agent.exe') }
             if ($state.LegacyUninstaller) {
                 foreach ($extension in '.exe', '.dat', '.msg') {
                     [IO.File]::Delete([IO.Path]::ChangeExtension($state.LegacyUninstaller, $extension))
@@ -489,17 +582,19 @@ try {
             }
         }
         'Rollback' {
-            Stop-AndRestoreService $state
+            if ($state.MaintenanceStarted) { Stop-AndRestoreService $state }
             $stagedManifest = Join-Path $stagedService $manifestName
-            if ([IO.File]::Exists($stagedManifest)) {
+            if ($state.MaintenanceStarted -and [IO.File]::Exists($stagedManifest)) {
                 Assert-FocusAppInstallDirectory $serviceRoot
                 $newServiceFiles = @(Get-PayloadFiles $stagedManifest | Where-Object { $_ -notin $state.PreviousServiceFiles })
                 if (![IO.Directory]::Exists($serviceBackup)) { $newServiceFiles += $manifestName }
                 Remove-PayloadFiles $serviceRoot $newServiceFiles
             }
-            if ($state.Upgrade) {
-                Assert-FocusAppInstallDirectory $installRoot -Client
-                Copy-InstallTree $clientBackup $installRoot
+            if ($state.Upgrade -and $state.MaintenanceStarted) {
+                if (!$UserDeployment) {
+                    Assert-FocusAppInstallDirectory $installRoot -Client
+                    Copy-InstallTree $clientBackup $installRoot
+                }
                 if ([IO.Directory]::Exists($serviceBackup)) {
                     Assert-FocusAppInstallDirectory $serviceRoot
                     Copy-InstallTree $serviceBackup $serviceRoot
@@ -519,15 +614,32 @@ try {
                 Assert-FocusAppInstallDirectory $serviceRoot
                 [IO.Directory]::Delete($serviceRoot)
             }
-            if ($state.HadService) {
-                $startMode = if ($state.StartMode -eq 'Auto') { 'Automatic' } else { $state.StartMode }
-                Set-Service -Name $serviceName -StartupType $startMode
+            if ($state.UserDeployment -and $state.MaintenanceStarted) {
+                if ($state.PreviousClientLocation) {
+                    if (!(Test-Path -LiteralPath $deploymentRegistryPath)) {
+                        New-Item -Path $deploymentRegistryPath -Force | Out-Null
+                    }
+                    Set-ItemProperty -LiteralPath $deploymentRegistryPath -Name ClientLocation -Value $state.PreviousClientLocation
+                    Set-ItemProperty -LiteralPath $deploymentRegistryPath -Name ClientVolume -Value $state.PreviousClientVolume
+                } elseif (Test-Path -LiteralPath $deploymentRegistryPath) {
+                    Remove-Item -LiteralPath $deploymentRegistryPath
+                }
+            }
+            if ($state.HadService -and $state.MaintenanceStarted) {
+                if ((Get-FocusAppServiceDacl $serviceName) -ne $state.PreviousServiceDacl) {
+                    Set-FocusAppServiceDacl $serviceName $state.PreviousServiceDacl
+                }
+                Restore-ServiceStartMode $state.StartMode $state.DelayedAutoStart
                 if ($state.WasRunning) { Start-Service -Name $serviceName }
             }
         }
         'Uninstall' {
             $files = @(Get-UninstallServiceFiles)
-            if (Test-FocusAppDirectoryPath $installRoot) { Assert-FocusAppInstallDirectory $installRoot -Client }
+            $userPath = $clientDeployment.ClientLocation
+            if (Test-FocusAppDirectoryPath $installRoot) {
+                Assert-FocusAppInstallParent $installRoot -ClientAncestors
+                Assert-FocusAppInstallDirectory $installRoot -Client
+            }
             $null = Get-OwnedService
             Request-ClientsExit
             Assert-ClientsClosed
@@ -546,7 +658,13 @@ try {
                 [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_STARTUP: ' + $_.Exception.Message)
             }
             if ($serviceRemoved) {
-                try { Remove-UninstallServiceFiles $files }
+                try {
+                    if ($userPath -and $clientDeployment.ClientVolume -eq (Get-FocusAppVolumeIdentity $userPath)) {
+                        & (Join-Path $serviceRoot 'FocusApp.Service.exe') --interactive-client-deployment Uninstall $userPath $protectedClient ([guid]::NewGuid().ToString('N'))
+                        if ($LASTEXITCODE -ne 0) { throw "FOCUSTIME_USER_UNINSTALL: $userPath ($LASTEXITCODE)" }
+                    }
+                    Remove-UninstallServiceFiles $files
+                }
                 catch {
                     $failed = $true
                     [Console]::WriteLine('FOCUSTIME_ERROR: FOCUSTIME_UNINSTALL_FILES: ' + $_.Exception.Message)

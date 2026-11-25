@@ -29,7 +29,11 @@ if ($runningApplications)
 }
 
 Set-Location -LiteralPath $repositoryRoot
-$localDotnetRoot = Join-Path $repositoryRoot '.dotnet'
+$sdkVersion = (Get-Content -LiteralPath (Join-Path $repositoryRoot 'global.json') -Raw | ConvertFrom-Json).sdk.version
+$localDotnetRoot = Join-Path $repositoryRoot ".dotnet\sdk-$sdkVersion"
+if (!(Test-Path -LiteralPath (Join-Path $localDotnetRoot 'dotnet.exe') -PathType Leaf)) {
+    $localDotnetRoot = Join-Path $repositoryRoot '.dotnet'
+}
 $localDotnetExecutable = Join-Path $localDotnetRoot 'dotnet.exe'
 if (Test-Path -LiteralPath $localDotnetExecutable)
 {
@@ -58,7 +62,7 @@ $env:DOTNET_CLI_HOME = Join-Path $buildCacheRoot 'dotnet-home'
     New-Item -ItemType Directory -Path $_ -Force | Out-Null
 }
 
-& $dotnetExecutable restore FocusApp.sln --ignore-failed-sources -p:NuGetAudit=false
+& $dotnetExecutable restore FocusApp.sln --locked-mode --configfile (Join-Path $repositoryRoot 'NuGet.Config')
 if ($LASTEXITCODE -ne 0)
 {
     Write-Error 'FocusApp package restore failed. No components were started.'
@@ -75,7 +79,7 @@ if ($LASTEXITCODE -ne 0)
 $components = @('FocusApp.Service', 'FocusApp.Agent', 'FocusApp.Desktop')
 foreach ($component in $components)
 {
-    $executable = Join-Path $repositoryRoot "src\$component\bin\$Configuration\net8.0-windows\$component.exe"
+    $executable = Join-Path $repositoryRoot "src\$component\bin\$Configuration\net10.0-windows\$component.exe"
     if (-not (Test-Path -LiteralPath $executable))
     {
         throw "Built application was not found: $executable"

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -10,6 +11,49 @@ namespace FocusApp.Tests.Infrastructure;
 
 public sealed class AccessControlExecutionTests
 {
+    [Fact]
+    public async Task WindowsProcessTerminatorChecksIdentityAndStopsTheOwnedProcessTree()
+    {
+        var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true
+        };
+        command.ArgumentList.Add("-NoProfile");
+        command.ArgumentList.Add("-NonInteractive");
+        command.ArgumentList.Add("-Command");
+        command.ArgumentList.Add("$child = Start-Process (Join-Path ([Environment]::SystemDirectory) 'ping.exe') " +
+            "'-t 127.0.0.1' -WindowStyle Hidden -PassThru; [Console]::WriteLine($child.Id); $child.WaitForExit()");
+        using var root = Process.Start(command)!;
+        Process? child = null;
+        try
+        {
+            var childId = int.Parse((await root.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
+            child = Process.GetProcessById(childId);
+            var provider = new WindowsRunningProcessProvider();
+            var processes = provider.GetProcesses();
+            var target = Assert.Single(processes, item => item.ProcessId == root.Id);
+            Assert.Equal(target.UserSid, Assert.Single(processes, item => item.ProcessId == childId).UserSid);
+            var terminator = new WindowsProcessTerminator();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                terminator.TerminateAsync(target with { UserSid = "S-1-5-18-other" }, timeout.Token));
+            Assert.False(root.HasExited);
+            Assert.False(child.HasExited);
+
+            await terminator.TerminateAsync(target, timeout.Token);
+            await child.WaitForExitAsync(timeout.Token);
+            Assert.True(root.HasExited);
+        }
+        finally
+        {
+            if (child is not null && !child.HasExited) child.Kill();
+            if (!root.HasExited) root.Kill(entireProcessTree: true);
+            child?.Dispose();
+        }
+    }
+
     [Fact]
     public async Task NotificationDeduplicationKeepsEveryBlockedResponseAndEvent()
     {
@@ -100,10 +144,12 @@ public sealed class AccessControlExecutionTests
         upstream.Start();
         var upstreamPort = ((IPEndPoint)upstream.LocalEndpoint).Port;
         await using var proxy = new LocalWebsiteProxy();
-        var proxyPort = await proxy.StartAsync(
-            [new WebsiteAccessRule(Guid.NewGuid(), "Local", "127.0.0.1")]);
+        const string domain = "blocked.example";
+        proxy.ConfigureUpstream(new UpstreamProxyConfigurationDto(
+            new UpstreamProxyEndpointDto(UpstreamProxyKind.Http, "127.0.0.1", upstreamPort), null));
+        var proxyPort = await proxy.StartAsync([new WebsiteAccessRule(Guid.NewGuid(), "Local", domain)]);
 
-        var blocked = await SendProxyHttpRequestAsync(proxyPort, upstreamPort);
+        var blocked = await SendProxyHttpRequestAsync(proxyPort, domain);
         proxy.UpdateRules([]);
         var upstreamTask = Task.Run(async () =>
         {
@@ -113,7 +159,7 @@ public sealed class AccessControlExecutionTests
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
         });
-        var allowed = await SendProxyHttpRequestAsync(proxyPort, upstreamPort);
+        var allowed = await SendProxyHttpRequestAsync(proxyPort, domain);
         await upstreamTask.WaitAsync(TimeSpan.FromSeconds(2));
         upstream.Stop();
 
@@ -457,13 +503,13 @@ public sealed class AccessControlExecutionTests
         Assert.Contains("拒绝访问", error, StringComparison.Ordinal);
     }
 
-    private static async Task<string> SendProxyHttpRequestAsync(int proxyPort, int destinationPort)
+    private static async Task<string> SendProxyHttpRequestAsync(int proxyPort, string host)
     {
         using var client = new TcpClient();
         await client.ConnectAsync(IPAddress.Loopback, proxyPort);
         var stream = client.GetStream();
         await stream.WriteAsync(Encoding.ASCII.GetBytes(
-            $"GET http://127.0.0.1:{destinationPort}/ HTTP/1.1\r\nHost: 127.0.0.1:{destinationPort}\r\n\r\n"));
+            $"GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\n\r\n"));
         return await ReadAvailableTextAsync(stream);
     }
 

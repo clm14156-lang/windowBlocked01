@@ -14,6 +14,7 @@ var
   LastPercent: Integer;
 
 function SelectInstallDirectory(const Selected: String): Boolean; forward;
+function PreviousUserClientLocation: String; forward;
 procedure ExtractLifecycle; forward;
 procedure RequestInstallCancel; forward;
 
@@ -310,6 +311,7 @@ end;
 procedure InitializeWizard;
 begin
   DefaultInstallDirectory := WizardDirValue;
+  if PreviousUserClientLocation <> '' then DefaultInstallDirectory := PreviousUserClientLocation;
   ExtractLifecycle;
   if WizardSilent then Exit;
 

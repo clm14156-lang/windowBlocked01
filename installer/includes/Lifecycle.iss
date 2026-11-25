@@ -2,14 +2,44 @@
   ErrorPrefix = 'FOCUSTIME_ERROR: ';
   TargetPrefix = 'FOCUSTIME_TARGET: ';
   UpgradeMarker = 'FOCUSTIME_UPGRADE';
+  UserModeMarker = 'FOCUSTIME_USER_CLIENT';
+  UserTransactionPrefix = 'FOCUSTIME_USER_TRANSACTION: ';
+  UserVolumePrefix = 'FOCUSTIME_USER_VOLUME: ';
 
 var
   PreparingStarted, Applied, Committed, InstallFailed, Applying, Upgrade, CancelRequested: Boolean;
-  LifecycleDetail, PreparedDirectory, PlannedDirectory: String;
+  UserPrepared, UserApplied: Boolean;
+  LifecycleDetail, PreparedDirectory, PlannedDirectory, UserTransaction, UserVolumeIdentity: String;
   UninstallLock: THandle;
 
 function CreateInstallMutex(Security: NativeUInt; InitialOwner: Boolean; const Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
+
+function IsUserClientMode: Boolean;
+begin
+  Result := UserClientMode;
+end;
+
+function IsProtectedClientMode: Boolean;
+begin
+  Result := not UserClientMode;
+end;
+
+function UserClientLocation(Param: String): String;
+begin
+  Result := PreparedDirectory;
+end;
+
+function UserClientVolume(Param: String): String;
+begin
+  Result := UserVolumeIdentity;
+end;
+
+function PreviousUserClientLocation: String;
+begin
+  Result := '';
+  RegQueryStringValue(HKLM64, ExpandConstant('{#ProductDeploymentKey}'), 'ClientLocation', Result);
+end;
 
 function ErrorDetail(const Detail, Code, MessageText: String): String;
 var
@@ -29,6 +59,9 @@ begin
   if Pos(TargetPrefix, Line) = 1 then
     PlannedDirectory := Copy(Line, Length(TargetPrefix) + 1, Length(Line))
   else if Line = UpgradeMarker then Upgrade := True
+  else if Line = UserModeMarker then UserClientMode := True
+  else if Pos(UserTransactionPrefix, Line) = 1 then UserTransaction := Copy(Line, Length(UserTransactionPrefix) + 1, Length(Line))
+  else if Pos(UserVolumePrefix, Line) = 1 then UserVolumeIdentity := Copy(Line, Length(UserVolumePrefix) + 1, Length(Line))
   else if (Line = 'FOCUSTIME_SERVICE_COPY') and not CancelRequested then ShowServiceCopyProgress
   else if (Line = 'FOCUSTIME_SERVICE_REGISTER') and not CancelRequested then ShowServiceRegistrationProgress
   else if (Line = 'FOCUSTIME_SERVICE_VERIFY') and not CancelRequested then SetInstallStatus('正在检查后台服务...')
@@ -38,6 +71,7 @@ begin
     MessageText := ErrorDetail(Detail, 'UNINSTALL_SERVICE', 'Windows 服务清理失败。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNINSTALL_STARTUP', '注册表自启动项清理失败。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNINSTALL_FILES', '服务目录中的程序文件清理失败。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'USER_UNINSTALL', '无法以登录用户身份清理客户端文件。请在安装用户的桌面重试卸载。');
     if MessageText <> '' then
     begin
       if LifecycleDetail <> '' then LifecycleDetail := LifecycleDetail + #13#10#13#10;
@@ -52,6 +86,13 @@ begin
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'ACCESS', 'Windows 拒绝读取或写入目录。请检查目录访问权限。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'DISK_SPACE', '临时文件所在的磁盘空间不足，无法备份当前版本。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'UNSAFE_PATH', '目录或现有程序文件可由普通用户替换，无法安全地以管理员权限处理这些文件。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_OWNER', '此目录的所有者可控制安装路径。请选择由管理员管理的本地目录，可以尝试同一磁盘的其他位置。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_DACL', '无法确认此目录的访问控制。请选择权限明确的本地目录。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_DELETE_CHILD', '普通用户可删除或替换此目录的子项。请选择没有此权限的路径，可以尝试同一磁盘的其他位置。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_CHANGE_ACL', '普通用户可更改此目录的权限或接管目录。请选择由管理员管理的本地目录。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_DELETE', '普通用户可删除或移动此安装路径的一部分。请选择同盘或其他磁盘上受保护的目录。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_REDIRECT', '普通用户可修改此路径项或使路径重定向。请选择由管理员管理的实际目录。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_WRITE', '普通用户可修改此安装目录或程序文件。请选择权限受保护的目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'MISSING_PARENT', '系统服务目录的上级目录不存在。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'OCCUPIED_PATH', '实际安装目录已有其他文件。请选择其他目录，或指定一个新的子目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'TOO_LONG', '安装路径过长。请选择层级更少或名称更短的目录。');
@@ -63,6 +104,8 @@ begin
       MessageText := '其他 Windows 会话仍在运行此安装目录的客户端，请在对应会话中退出。' + #13#10 + Detail;
     if Pos('FOCUSTIME_CLIENTS_RUNNING', Detail) = 1 then
       MessageText := '客户端尚未完成退出。请确认强制专注已结束且保存成功，再重试。' + #13#10 + Detail;
+    if (MessageText <> '') and (Pos('FOCUSTIME_PATH_', Detail) = 1) then
+      MessageText := MessageText + #13#10 + '如果上方是盘符根目录，请由管理员检查该磁盘权限，或选择另一块本地 NTFS 磁盘。';
     if MessageText = '' then MessageText := Detail;
     LifecycleDetail := MessageText;
   end
@@ -85,12 +128,48 @@ begin
   if Action = 'Prepare' then
     Parameters := Parameters + ' -TemporaryBytes ' + IntToStr(RequiredOnDrive(
       InstallDrive(ExpandConstant('{tmp}')), InstallDrive(InstallDirectory)));
+  if UserClientMode and (Action <> 'Plan') and (Action <> 'Uninstall') then
+    Parameters := Parameters + ' -UserDeployment';
   if Action = 'Install' then
     Parameters := Parameters + ' -ServiceScript ' + AddQuotes(ExpandConstant('{tmp}\Install-FocusAppService.ps1'));
   Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Parameters, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @ReadLifecycleOutput);
   Result := Result and (ExitCode = 0);
   if not Result and (LifecycleDetail = '') then LifecycleDetail := '安装检查未能完成。错误代码 ' + IntToStr(ExitCode);
+end;
+
+function RunUserClient(const Action: String): Boolean;
+var
+  Worker, Arguments: String;
+  Code: Integer;
+begin
+  Worker := ExpandConstant('{tmp}\FocusTimeTransaction\service-staging\FocusApp.Service.exe');
+  Arguments := Action + ' ' + AddQuotes(PreparedDirectory) + ' ' +
+    AddQuotes(ExpandConstant('{tmp}\FocusTimeTransaction\client-staging')) + ' ' + UserTransaction;
+  Code := 50;
+  try
+    Result := ExecAsOriginalUser(Worker, '--user-client-deployment ' + Arguments,
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  except
+    Result := False;
+    Log('Original user process failed: ' + GetExceptionMessage);
+  end;
+  Log('User client ' + Action + ' with the original token returned ' + IntToStr(Code));
+  if not Result or (Code = 50) then
+    Result := ExecAndLogOutput(Worker, '--interactive-client-deployment ' + Arguments,
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code, @ReadLifecycleOutput);
+  Log('User client ' + Action + ' returned ' + IntToStr(Code));
+  Result := Result and (Code = 0);
+  if Result then Exit;
+  case Code of
+    50: LifecycleDetail := '无法取得登录用户的非管理员身份。请在登录后的桌面启动安装程序。';
+    52: LifecycleDetail := '客户端目录已有其他文件，或上一次安装尚未完成。请选择空目录或修复原安装。';
+    53: LifecycleDetail := '登录用户无法写入客户端目录。请选择此磁盘上可写的目录。';
+    54: LifecycleDetail := '客户端磁盘空间不足，无法准备安装或保留当前版本。';
+  else
+    LifecycleDetail := '无法按登录用户权限完成客户端安装。请检查目录、文件占用和磁盘状态。';
+  end;
+  LifecycleDetail := LifecycleDetail + #13#10 + PreparedDirectory + '（错误代码 ' + IntToStr(Code) + '）';
 end;
 
 function TemporaryLifecycle: String;
@@ -105,17 +184,21 @@ end;
 
 function SelectInstallDirectory(const Selected: String): Boolean;
 var
-  Candidate: String;
+  Candidate, ProposedMessage: String;
+  DriveSelected: Boolean;
 begin
   Candidate := Trim(Selected);
   while (Length(Candidate) > 3) and (Candidate[Length(Candidate)] = '\') do
     SetLength(Candidate, Length(Candidate) - 1);
+  DriveSelected := (Length(Candidate) = 3) and (Candidate[2] = ':') and (Candidate[3] = '\');
+  if DriveSelected then SetLength(Candidate, 2);
   PlannedDirectory := '';
   Upgrade := False;
+  UserClientMode := False;
   Result := False;
-  if (Length(Candidate) < 4) or (Pos('"', Candidate) <> 0) or (Pos(#13, Candidate) <> 0) or
+  if ((Length(Candidate) < 4) and not DriveSelected) or (Pos('"', Candidate) <> 0) or (Pos(#13, Candidate) <> 0) or
       (Pos(#10, Candidate) <> 0) then
-    LifecycleDetail := '请输入本地磁盘下的完整文件夹路径。'
+    LifecycleDetail := '请选择本地磁盘或输入完整的文件夹路径。'
   else if RunLifecycle('Plan', TemporaryLifecycle, Candidate) then
   begin
     if PlannedDirectory = '' then LifecycleDetail := '安装检查没有返回实际安装目录。'
@@ -128,9 +211,14 @@ begin
         Exit;
       end;
       if (CompareText(Candidate, PlannedDirectory) <> 0) and not WizardSilent then
-        if SuppressibleMsgBox('所选目录已有文件。专注时光将安装到子目录：' + #13#10 + PlannedDirectory,
+      begin
+        if DriveSelected then ProposedMessage := '专注时光将安装到所选磁盘的专用目录：'
+        else ProposedMessage := '所选目录已有文件。专注时光将安装到子目录：';
+        if SuppressibleMsgBox(ProposedMessage + #13#10 + PlannedDirectory,
             mbConfirmation, MB_OKCANCEL, IDOK) <> IDOK then Exit;
-      WizardForm.DirEdit.Text := PlannedDirectory;
+      end;
+      if UserClientMode then WizardForm.DirEdit.Text := ExpandConstant('{#ServiceDirectory}\ClientRuntime')
+      else WizardForm.DirEdit.Text := PlannedDirectory;
       Result := True;
       Exit;
     end;
@@ -159,8 +247,8 @@ begin
   try
     Result := PrepareDirectoryProtection;
     if Result <> '' then Exit;
-    PreparedDirectory := ExpandConstant('{app}');
-    if (PlannedDirectory = '') or (CompareText(PreparedDirectory, PlannedDirectory) <> 0) then
+    PreparedDirectory := PlannedDirectory;
+    if (PreparedDirectory = '') or (not UserClientMode and (CompareText(ExpandConstant('{app}'), PreparedDirectory) <> 0)) then
     begin
       Result := '实际安装目录与已检查的路径不一致。请返回并重新选择目录。';
       Exit;
@@ -169,14 +257,23 @@ begin
     Log('FocusTime service directory: ' + ExpandConstant('{#ServiceDirectory}'));
 
     LifecycleDetail := CheckInstallSpace(PreparedDirectory);
-    if LifecycleDetail = '' then LifecycleDetail := PinClientParents(PreparedDirectory, not Upgrade, False);
-    if (LifecycleDetail = '') and Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
+    if (LifecycleDetail = '') and not UserClientMode then LifecycleDetail := PinClientParents(PreparedDirectory, not Upgrade, False);
+    if (LifecycleDetail = '') and Upgrade and not UserClientMode then LifecycleDetail := PinClient(PreparedDirectory);
     if LifecycleDetail = '' then
     begin
       PreparingStarted := True;
-      if RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
+      if UserClientMode then
       begin
-        if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
+        ShowServiceStagingProgress;
+        if (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount}) or
+           (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\client-staging\*') <> {#ClientFileCount}) or
+           ({#ClientFileCount} = 0) then
+          LifecycleDetail := '客户端或服务文件释放不完整。请重新获取安装包。';
+      end;
+      if (LifecycleDetail = '') and RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
+      begin
+        if UserClientMode then UserPrepared := RunUserClient('Prepare')
+        else if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
         if LifecycleDetail = '' then RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
       end;
     end;
@@ -194,10 +291,16 @@ begin
     try
       ShowServiceStagingProgress;
       { Inno extracts into its protected temporary directory before Windows starts the service. }
-      if ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount} then
+      if not UserClientMode and (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount}) then
         RaiseException('后台服务文件释放不完整。请重新获取安装包。');
       if not CancelRequested then Applied := RunLifecycle('Install', TemporaryLifecycle, PreparedDirectory);
+      if Applied and UserClientMode and not CancelRequested then
+      begin
+        UserApplied := RunUserClient('Apply');
+        Applied := UserApplied;
+      end;
     except
+      Applied := False;
       LifecycleDetail := GetExceptionMessage;
     end;
   finally
@@ -221,6 +324,7 @@ begin
   begin
     Committed := True;
     SetInstallStatus('正在完成安装...');
+    if UserApplied and not RunUserClient('Commit') then Log(LifecycleDetail);
     if not RunLifecycle('Commit', TemporaryLifecycle, PreparedDirectory) then
       SuppressibleMsgBox('已安装。部分旧版文件清理失败。' + #13#10 + LifecycleDetail, mbInformation, MB_OK, IDOK);
     SetProgress(100);
@@ -256,6 +360,11 @@ end;
 
 procedure DeinitializeSetup;
 begin
+  if not Committed then
+  begin
+    if UserApplied and not RunUserClient('Rollback') then Log(LifecycleDetail);
+    if UserPrepared and not RunUserClient('Discard') then Log(LifecycleDetail);
+  end;
   if not Upgrade then ReleaseClient;
   if PreparingStarted and not Committed then
     if not RunLifecycle('Rollback', TemporaryLifecycle, PreparedDirectory) then
@@ -290,6 +399,11 @@ begin
     Exit;
   end;
   PreparedDirectory := ExpandConstant('{app}');
+  if CompareText(PreparedDirectory, ExpandConstant('{#ServiceDirectory}\ClientRuntime')) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
   LifecycleDetail := PinClientParents(PreparedDirectory, False, True);
   if LifecycleDetail = '' then
   begin

@@ -1,25 +1,41 @@
+using FocusApp.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using FocusApp.Infrastructure.Persistence;
 
 namespace FocusApp.Service;
 
 internal static class Program
 {
-    private static async Task Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
+        var installed = WindowsServiceHelpers.IsWindowsService();
+        if (!installed && args is [UserClientDeployment.Command, .. var userDeployment])
+            return UserClientDeployment.Run(userDeployment);
+        if (!installed && args is [InteractiveClientDeployment.Command, .. var interactiveDeployment])
+            return InteractiveClientDeployment.Run(interactiveDeployment);
+        if (!installed && args is ["--request-client-exit", var clientDirectory])
+            return await ClientProcessShutdown.RunAsync(clientDirectory);
+
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddWindowsService(options =>
         {
             options.ServiceName = "FocusAppService";
         });
-        builder.Services.AddSingleton<ILocalDataPathProvider, LocalDataPathProvider>();
+        var dataRoot = installed
+            ? ServiceDataDirectory.Prepare(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FocusApp"))
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FocusApp", "DevData");
+        builder.Services.AddSingleton<ILocalDataPathProvider>(new LocalDataPathProvider(dataRoot));
         builder.Services.AddSingleton<IAccessControlExecutionHostFactory, AccessControlExecutionHostFactory>();
         builder.Services.AddSingleton<IUserStateCoordinatorProvider, UserStateCoordinatorProvider>();
-        builder.Services.AddSingleton<IClientIdentityResolver, NamedPipeClientIdentityResolver>();
+        builder.Services.AddSingleton<IClientIdentityResolver>(installed
+            ? new InstalledPipeClientIdentityResolver()
+            : new NamedPipeClientIdentityResolver());
         builder.Services.AddHostedService<NamedPipeServiceWorker>();
 
         var host = builder.Build();
         await host.RunAsync();
+        return 0;
     }
 }

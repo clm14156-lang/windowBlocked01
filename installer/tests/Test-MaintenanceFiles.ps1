@@ -8,7 +8,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($lifecycle, [ref]$tokens, [ref]$errors)
 if ($errors) { throw ($errors | Out-String) }
 $functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)
-foreach ($name in 'Copy-InstallTree', 'Get-PayloadFiles', 'Get-UninstallServiceFiles', 'Remove-UninstallServiceFiles', 'Remove-PayloadFiles') {
+foreach ($name in 'Copy-InstallTree', 'Get-PayloadFiles', 'Get-UninstallServiceFiles', 'Remove-UninstallServiceFiles', 'Remove-PayloadFiles', 'Get-LegacyUninstaller') {
     . ([scriptblock]::Create(($functions | Where-Object Name -eq $name).Extent.Text))
 }
 
@@ -27,6 +27,15 @@ $fixture = Join-Path $source 'data.dll'
 $backupFile = Join-Path $backup 'data.dll'
 $target = Join-Path $serviceRoot 'data.dll'
 try {
+    $legacyExe = Join-Path $source 'unins012.exe'
+    if ((Get-LegacyUninstaller ('"' + $legacyExe + '" /LOG') $source) -ne $legacyExe -or
+        (Get-LegacyUninstaller ('"' + $legacyExe + '"') $source) -ne $legacyExe -or
+        (Get-LegacyUninstaller ('"' + (Join-Path $backup 'unins012.exe') + '" /LOG') $source) -or
+        (Get-LegacyUninstaller ('"' + (Join-Path $source 'other.exe') + '"') $source)) {
+        throw 'Unexpected registered legacy uninstaller selection.'
+    }
+    Write-Output 'PASS registered legacy uninstaller permits arguments and is confined to the product directory'
+
     [IO.Directory]::CreateDirectory((Join-Path $source 'assets\empty')) | Out-Null
     $data = [byte[]](255, 42, 7, 1, 0)
     [IO.File]::WriteAllBytes($fixture, $data)

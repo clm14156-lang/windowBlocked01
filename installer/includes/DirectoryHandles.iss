@@ -8,6 +8,11 @@
     Path: String;
     Created: Boolean;
   end;
+  TDirectorySecurityAttributes = record
+    Length, Padding: Cardinal;
+    Descriptor: NativeUInt;
+    InheritHandle, TailPadding: Cardinal;
+  end;
 
 const
   InvalidHandle = -1;
@@ -38,8 +43,12 @@ function DirectoryErrorCode: Cardinal;
   external 'GetLastError@kernel32.dll stdcall';
 function DirectoryAttributes(const Name: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
-function CreatePathDirectory(const Name: String; Security: NativeUInt): Boolean;
+function CreatePathDirectory(const Name: String; var Security: TDirectorySecurityAttributes): Boolean;
   external 'CreateDirectoryW@kernel32.dll stdcall';
+function ParseDirectorySecurity(const Sddl: String; Revision: Cardinal; var Descriptor: NativeUInt; Size: NativeUInt): Boolean;
+  external 'ConvertStringSecurityDescriptorToSecurityDescriptorW@advapi32.dll stdcall';
+function FreeDirectorySecurity(Descriptor: NativeUInt): NativeUInt;
+  external 'LocalFree@kernel32.dll stdcall';
 function CurrentProcessHandle: THandle;
   external 'GetCurrentProcess@kernel32.dll stdcall';
 function GetMitigationPolicy(Process: THandle; Policy: Integer; var Flags: Cardinal; BufferSize: NativeUInt): Boolean;
@@ -88,6 +97,30 @@ begin
   Result := PinDirectoryWithShare(Path, Handle, Share);
 end;
 
+function CreateProtectedPathDirectory(const Path: String; var Code: Cardinal): Boolean;
+var
+  Security: TDirectorySecurityAttributes;
+begin
+  Result := False;
+  { Setup and its uninstaller are x64. SECURITY_ATTRIBUTES has two padding fields. }
+  Security.Length := 24;
+  Security.Padding := 0;
+  Security.InheritHandle := 0;
+  Security.TailPadding := 0;
+  if not ParseDirectorySecurity('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+      1, Security.Descriptor, 0) then
+  begin
+    Code := DirectoryErrorCode;
+    Exit;
+  end;
+  try
+    Result := CreatePathDirectory(Path, Security);
+    if not Result then Code := DirectoryErrorCode;
+  finally
+    FreeDirectorySecurity(Security.Descriptor);
+  end;
+end;
+
 function PinClientParents(const Path: String; CreateMissing, AllowMissing: Boolean): String;
 var
   Part: String;
@@ -118,9 +151,9 @@ begin
           Result := DirectoryError(Part, Code);
           Exit;
         end;
-        if not CreatePathDirectory(Part, 0) then
+        if not CreateProtectedPathDirectory(Part, Code) then
         begin
-          Result := DirectoryError(Part, DirectoryErrorCode);
+          Result := DirectoryError(Part, Code);
           Exit;
         end;
         Pin.Created := True;

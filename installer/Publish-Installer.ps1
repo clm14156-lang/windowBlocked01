@@ -3,6 +3,8 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '0.1.5',
     [string]$InnoCompiler,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')]
+    [string]$InnoCompilerSha256,
     [uri]$ApiBaseUrl,
     [switch]$ReusePublish,
     [switch]$UnsignedTestBuild,
@@ -21,6 +23,37 @@ $servicePayload = Join-Path $work 'service-payload'
 $installerHelpers = Join-Path $work 'installer-helpers'
 $distribution = Join-Path $work 'dist'
 $components = 'FocusApp.Desktop', 'FocusApp.Agent', 'FocusApp.Service'
+$sdkVersion = (Get-Content -LiteralPath (Join-Path $repository 'global.json') -Raw | ConvertFrom-Json).sdk.version
+$runtimeVersion = ([xml](Get-Content -LiteralPath (Join-Path $repository 'Directory.Build.props') -Raw)).Project.PropertyGroup.FocusTimeRuntimeVersion
+$nugetConfig = Join-Path $repository 'NuGet.Config'
+$dotnetCli = Join-Path $repository ".dotnet\sdk-$sdkVersion\dotnet.exe"
+if (!(Test-Path -LiteralPath $dotnetCli -PathType Leaf)) {
+    $dotnetCli = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+}
+
+if (!$UnsignedTestBuild -and !$ApiBaseUrl) {
+    throw 'A formal release requires an explicit HTTPS -ApiBaseUrl.'
+}
+if ($ApiBaseUrl -and (!$ApiBaseUrl.IsAbsoluteUri -or $ApiBaseUrl.Scheme -ne 'https' -or
+        $ApiBaseUrl.UserInfo -or $ApiBaseUrl.Query -or $ApiBaseUrl.Fragment -or !$ApiBaseUrl.AbsolutePath.EndsWith('/'))) {
+    throw 'The release API URL must be absolute HTTPS, end in /, and contain no credentials, query or fragment.'
+}
+if (!$UnsignedTestBuild -and $ReusePublish) {
+    throw 'A formal release requires a fresh production publish. -ReusePublish is only for unsigned test builds.'
+}
+$productionBuild = (!$UnsignedTestBuild).ToString().ToLowerInvariant()
+
+function Assert-ToolPublisher([string]$Path, [string]$Organization) {
+    $tool = Get-Item -LiteralPath $Path
+    if ($tool.PSIsContainer -or ($tool.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Invalid tool file: $Path"
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $tool.FullName
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch
+        ('(?:^|,\s*)O=' + [regex]::Escape($Organization) + '(?:,|$)')) {
+        throw "Expected a valid $Organization signature for $Path."
+    }
+}
 
 $signingArguments = @()
 if ($UnsignedTestBuild) {
@@ -39,6 +72,7 @@ if ($UnsignedTestBuild) {
     }
     $SignToolPath = (Get-Item -LiteralPath $SignToolPath).FullName
     if (!(Test-Path -LiteralPath $SignToolPath -PathType Leaf)) { throw 'The SignTool executable is missing.' }
+    Assert-ToolPublisher $SignToolPath 'Microsoft Corporation'
     $store = if ($LocalMachineCertificate) { 'LocalMachine' } else { 'CurrentUser' }
     $certificate = Get-Item -LiteralPath "Cert:\$store\My\$SigningCertificateThumbprint"
     $usage = $certificate.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] }
@@ -63,9 +97,33 @@ if (!$InnoCompiler) {
 if (!$InnoCompiler -or !(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) {
     throw 'Inno Setup 7 compiler not found. Pass its ISCC.exe path using -InnoCompiler.'
 }
-if ($ApiBaseUrl -and (!$ApiBaseUrl.IsAbsoluteUri -or $ApiBaseUrl.Scheme -ne 'https' -or
-        $ApiBaseUrl.UserInfo -or $ApiBaseUrl.Query -or $ApiBaseUrl.Fragment -or !$ApiBaseUrl.AbsolutePath.EndsWith('/'))) {
-    throw 'The release API URL must be absolute HTTPS, end in /, and contain no credentials, query or fragment.'
+$InnoCompiler = (Get-Item -LiteralPath $InnoCompiler).FullName
+$compilerHash = (Get-FileHash -LiteralPath $InnoCompiler -Algorithm SHA256).Hash
+if ((!$UnsignedTestBuild -and !$InnoCompilerSha256) -or ($InnoCompilerSha256 -and $compilerHash -ne $InnoCompilerSha256)) {
+    throw 'Supply the approved Inno compiler SHA-256 with -InnoCompilerSha256. The signature and hash must both match.'
+}
+Assert-ToolPublisher $InnoCompiler 'Pyrsys B.V.'
+foreach ($library in 'ISCmplr.dll', 'ISPP.dll') {
+    Assert-ToolPublisher (Join-Path (Split-Path -Parent $InnoCompiler) $library) 'Pyrsys B.V.'
+}
+Assert-ToolPublisher $dotnetCli 'Microsoft Corporation'
+$sdkDirectory = Join-Path (Split-Path -Parent $dotnetCli) "sdk\$sdkVersion"
+foreach ($assembly in 'dotnet.dll', 'MSBuild.dll', 'Roslyn\bincore\csc.dll') {
+    Assert-ToolPublisher (Join-Path $sdkDirectory $assembly) 'Microsoft Corporation'
+}
+$sdk = & $dotnetCli --version
+if ($LASTEXITCODE -ne 0 -or $sdk -ne $sdkVersion) { throw "The pinned SDK $sdkVersion is required." }
+
+$restoreArguments = @("-p:RestoreConfigFile=$nugetConfig", '-p:RestoreLockedMode=true')
+$sourceRevision = $null
+if (!$UnsignedTestBuild) {
+    $changes = & git -C $repository status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'A formal release requires a clean committed Git checkout.' }
+    $sourceRevision = & git -C $repository rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $sourceRevision -notmatch '^[0-9a-f]{40,64}$') { throw 'Cannot resolve the build revision.' }
+    # An empty cache verifies package signatures and locked content hashes on fresh downloads.
+    $restoreArguments += '-p:ContinuousIntegrationBuild=true',
+        ('-p:RestorePackagesPath=' + (Join-Path $work ('release-restore-' + [guid]::NewGuid().ToString('N'))))
 }
 
 function Reset-OutputDirectory([string]$Path) {
@@ -87,6 +145,24 @@ function Get-InnoFileEntry([string]$Source, [string]$Destination, [string]$Relat
     'Source: "{0}"; DestDir: "{1}"; Flags: {2}' -f $Source, $Destination, $Flags
 }
 
+function Assert-ReleaseSignature([string]$Path) {
+    & $SignToolPath verify /pa /v /tw $Path | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Authenticode or timestamp verification failed: $Path" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
+        !$signature.TimeStamperCertificate) {
+        throw "The signing identity or timestamp is unexpected: $Path"
+    }
+}
+
+function Sign-ReleaseFile([string]$Path) {
+    $arguments = @('sign', '/sha1', $SigningCertificateThumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl.AbsoluteUri, '/td', 'SHA256')
+    if ($LocalMachineCertificate) { $arguments += '/sm' }
+    & $SignToolPath @arguments $Path | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Release signing failed: $Path" }
+    Assert-ReleaseSignature $Path
+}
+
 New-Item -ItemType Directory -Path $distribution -Force | Out-Null
 Reset-OutputDirectory $payload
 Reset-OutputDirectory $servicePayload
@@ -97,13 +173,21 @@ foreach ($component in $components) {
     if (!$ReusePublish) {
         Reset-OutputDirectory $output
         $project = Join-Path $repository "src\$component\$component.csproj"
-        & dotnet publish $project -c Release -r win-x64 --self-contained true -o $output `
-            "-p:Version=$Version" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:InstallerBuild=true
+        & $dotnetCli publish $project -c Release -r win-x64 --self-contained true -o $output `
+            "-p:Version=$Version" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:InstallerBuild=true `
+            "-p:FocusTimeProduction=$productionBuild" "-p:RuntimeFrameworkVersion=$runtimeVersion" @restoreArguments
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $component." }
     }
     $executable = Get-Item -LiteralPath (Join-Path $output "$component.exe")
     if ($executable.PSIsContainer -or ($executable.VersionInfo.ProductVersion -split '\+', 2)[0] -ne $Version) {
         throw "Unexpected publish output version: $component.exe. Publish again without -ReusePublish."
+    }
+    $deps = Get-Content -LiteralPath (Join-Path $output "$component.deps.json") -Raw | ConvertFrom-Json
+    $libraries = $deps.libraries.PSObject.Properties.Name
+    if ("runtimepack.Microsoft.NETCore.App.Runtime.win-x64/$runtimeVersion" -notin $libraries -or
+        "runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64/$runtimeVersion" -notin $libraries -or
+        'SQLitePCLRaw.lib.e_sqlite3/2.1.14' -notin $libraries) {
+        throw "Unexpected runtime or SQLite versions in $component publish output."
     }
     foreach ($file in Get-ChildItem -LiteralPath $output -Recurse -File) {
         if ($file.Extension -eq '.pdb') { continue }
@@ -138,6 +222,21 @@ foreach ($required in 'FocusApp.Service.exe', 'hostfxr.dll', 'coreclr.dll', 'e_s
 # Elevated maintenance always runs from the protected service directory or the packaged installer.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'InstallerLifecycle.ps1'), (Join-Path $PSScriptRoot 'Launch-FocusApp.ps1'),
     (Join-Path $repository 'scripts\FocusAppInstallDirectory.ps1') -Destination $installerHelpers
+$registrationScript = Join-Path $installerHelpers 'Install-FocusAppService.ps1'
+Copy-Item -LiteralPath (Join-Path $repository 'scripts\Install-FocusAppService.ps1') -Destination $registrationScript
+if (!$UnsignedTestBuild) {
+    $signedCopies = @{}
+    foreach ($file in (Get-ChildItem -LiteralPath $payload,$servicePayload -File | Where-Object Name -match '^FocusApp\..+\.(exe|dll)$')) {
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        if ($signedCopies.ContainsKey($hash)) {
+            Copy-Item -LiteralPath $signedCopies[$hash] -Destination $file.FullName -Force
+        } else {
+            Sign-ReleaseFile $file.FullName
+            $signedCopies[$hash] = $file.FullName
+        }
+    }
+    Get-ChildItem -LiteralPath $installerHelpers -Filter '*.ps1' -File | ForEach-Object { Sign-ReleaseFile $_.FullName }
+}
 $logo = Join-Path $repository 'src\FocusApp.Desktop\Assets\Icons\Common\logo01.png'
 $icon = Join-Path $payload 'FocusTime.ico'
 Copy-Item -LiteralPath ([IO.Path]::ChangeExtension($logo, '.ico')) -Destination $icon
@@ -149,6 +248,16 @@ if ($ApiBaseUrl) {
     $installedFiles += 'FocusTime.ApiBaseUrl.txt'
 } else {
     Write-Warning 'No HTTPS API URL is configured. This package uses the existing local development endpoint.'
+}
+if (!$UnsignedTestBuild) {
+    $buildInfo = 'FocusTime.BuildInfo.json'
+    $lockHashes = Get-ChildItem -LiteralPath (Join-Path $repository 'src') -Filter 'packages*.lock.json' -Recurse -File |
+        Where-Object { $_.DirectoryName -eq (Join-Path $repository "src\$($_.Directory.Name)") } |
+        ForEach-Object { [ordered]@{ project = $_.Directory.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash } }
+    [ordered]@{ version = $Version; revision = $sourceRevision; sdk = $sdkVersion; runtime = $runtimeVersion;
+        compilerSha256 = $compilerHash; dependencyLocks = @($lockHashes) } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath (Join-Path $payload $buildInfo) -Encoding UTF8
+    $installedFiles += $buildInfo
 }
 $manifest = 'FocusTime.InstallManifest.txt'
 Set-Content -LiteralPath (Join-Path $payload $manifest) -Value ($installedFiles | Sort-Object) -Encoding UTF8
@@ -173,9 +282,12 @@ $serviceEntries = foreach ($relative in @($serviceFiles | Sort-Object) + @($mani
 # Read shared files in the same order for both destinations to avoid seeking backwards in the solid stream.
 $clientOnly = @($installedFiles + $manifest | Where-Object { $_ -notin $shared } | Sort-Object)
 $clientEntries = foreach ($relative in @($shared.ToArray()) + $clientOnly) {
-    Get-InnoFileEntry (Join-Path $payload $relative) '{app}' $relative 'ignoreversion'
+    (Get-InnoFileEntry (Join-Path $payload $relative) '{app}' $relative 'ignoreversion') + '; Check: IsProtectedClientMode'
 }
-Set-Content -LiteralPath $payloadEntries -Value ($serviceEntries + $clientEntries) -Encoding UTF8
+$userEntries = foreach ($relative in @($installedFiles + $manifest | Sort-Object)) {
+    Get-InnoFileEntry (Join-Path $payload $relative) '{tmp}\FocusTimeTransaction\client-staging' $relative 'dontcopy noencryption'
+}
+Set-Content -LiteralPath $payloadEntries -Value ($serviceEntries + $clientEntries + $userEntries) -Encoding UTF8
 Write-Output "Inno Setup service files: $($serviceEntries.Count), including $($shared.Count) shared with the client by SHA-256."
 
 $clientBytes = (Get-ChildItem -LiteralPath $payload -Recurse -File | Measure-Object -Property Length -Sum).Sum
@@ -186,20 +298,16 @@ $compilerOutput = if ($UnsignedTestBuild) { $distribution } else {
     (New-Item -ItemType Directory -Path (Join-Path $work ('signed-candidate-' + [guid]::NewGuid().ToString('N')))).FullName
 }
 & $InnoCompiler /Q @signingArguments "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DPayloadFileEntries=$payloadEntries" "/DServiceFileCount=$($serviceEntries.Count)" "/DDistributionDir=$compilerOutput" `
+    "/DClientFileCount=$($userEntries.Count)" `
     "/DClientBytes=$clientBytes" "/DServiceBytes=$serviceBytes" "/DHelperBytes=$helperBytes" `
-    "/DAppLogo=$logo" "/DAppIcon=$icon" "/DRegisterServiceScript=$(Join-Path $repository 'scripts\Install-FocusAppService.ps1')" $script
+    "/DAppLogo=$logo" "/DAppIcon=$icon" "/DRegisterServiceScript=$registrationScript" $script
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 
 $fileName = if ($UnsignedTestBuild) { "FocusTime-Setup-$Version-win-x64-unsigned-test.exe" } else { "FocusTime-Setup-$Version-win-x64.exe" }
 $setup = Join-Path $distribution $fileName
 if (!$UnsignedTestBuild) {
     $candidate = Join-Path $compilerOutput $fileName
-    & $SignToolPath verify /pa /v /tw $candidate
-    if ($LASTEXITCODE -ne 0) { throw 'The candidate setup did not pass Authenticode and timestamp verification.' }
-    $signature = Get-AuthenticodeSignature -LiteralPath $candidate
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or !$signature.TimeStamperCertificate) {
-        throw 'The candidate setup has an unexpected signing identity or timestamp.'
-    }
+    Assert-ReleaseSignature $candidate
     Move-Item -LiteralPath $candidate -Destination $setup -Force
     Remove-Item -LiteralPath $compilerOutput
 }

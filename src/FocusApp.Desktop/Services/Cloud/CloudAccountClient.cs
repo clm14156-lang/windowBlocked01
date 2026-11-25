@@ -26,15 +26,30 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
     public static CloudAccountClient CreateDefault()
     {
         var installedApiAddress = System.IO.Path.Combine(AppContext.BaseDirectory, "FocusTime.ApiBaseUrl.txt");
-        var configured = Environment.GetEnvironmentVariable("FOCUSTIME_API_BASE_URL") ??
-            (System.IO.File.Exists(installedApiAddress) ? System.IO.File.ReadAllText(installedApiAddress).Trim() : "http://127.0.0.1:5080/");
-        if (!Uri.TryCreate(configured, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)) ||
-            !string.IsNullOrEmpty(uri.UserInfo) || uri.Query.Length > 0 || uri.Fragment.Length > 0)
-            throw new InvalidOperationException("FOCUSTIME_API_BASE_URL must use HTTPS or loopback HTTP.");
+        var installed = System.IO.File.Exists(installedApiAddress) ? System.IO.File.ReadAllText(installedApiAddress).Trim() : null;
+#if FOCUSTIME_PRODUCTION
+        var uri = ResolveApiEndpoint(installed, null, production: true);
+#else
+        var uri = ResolveApiEndpoint(installed, Environment.GetEnvironmentVariable("FOCUSTIME_API_BASE_URL"), production: false);
+#endif
         var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { BaseAddress = uri, Timeout = TimeSpan.FromSeconds(20) };
         return new CloudAccountClient(http, new WindowsCredentialStore(uri));
+    }
+
+    internal static Uri ResolveApiEndpoint(string? installed, string? developmentOverride, bool production)
+    {
+        var configured = production ? installed : developmentOverride ?? installed ?? "http://127.0.0.1:5080/";
+        if (!Uri.TryCreate(configured, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && (production || uri.Scheme != Uri.UriSchemeHttp || !uri.IsLoopback)) ||
+            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            (production && !uri.AbsolutePath.EndsWith('/')))
+        {
+            throw new InvalidOperationException(production
+                ? "正式版需要有效的 HTTPS 云端地址。请重新安装正式发布包。"
+                : "FOCUSTIME_API_BASE_URL must use HTTPS or loopback HTTP.");
+        }
+        return uri;
     }
     private CredentialState State => state ??= store.Load();
     public async Task<bool> CheckConnectionAsync(CancellationToken cancellationToken)

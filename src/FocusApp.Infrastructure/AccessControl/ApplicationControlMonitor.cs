@@ -1,12 +1,17 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using FocusApp.Core;
 using Microsoft.Win32.SafeHandles;
 
 namespace FocusApp.Infrastructure.AccessControl;
 
-public sealed record RunningProcessInfo(int ProcessId, string ExecutablePath, string UserSid);
+public sealed record RunningProcessInfo(int ProcessId, string ExecutablePath, string UserSid)
+{
+    internal long CreationTime { get; init; }
+}
 
 public sealed record ApplicationBlockedEventArgs(BlockedAccessResult Result, RunningProcessInfo Process);
 
@@ -210,8 +215,6 @@ public sealed class ApplicationControlMonitor : IApplicationControlMonitor
 
 public sealed class WindowsRunningProcessProvider : IRunningProcessProvider
 {
-    private const uint TokenQuery = 0x0008;
-
     public event EventHandler<string>? ProcessReadFailed;
 
     public IReadOnlyList<RunningProcessInfo> GetProcesses()
@@ -221,24 +224,26 @@ public sealed class WindowsRunningProcessProvider : IRunningProcessProvider
         {
             using (process)
             {
-                if (process.Id == Environment.ProcessId)
+                if (process.Id == 0 || process.Id == Environment.ProcessId)
                 {
                     continue;
                 }
 
                 try
                 {
-                    var path = process.MainModule?.FileName;
-                    var sid = GetUserSid(process);
-                    if (!string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(sid))
+                    using var handle = WindowsProcessAccess.Open(process.Id, WindowsProcessAccess.Query);
+                    if (!handle.IsInvalid)
                     {
-                        values.Add(new RunningProcessInfo(process.Id, path, sid));
+                        values.Add(WindowsProcessAccess.ReadIdentity(handle, process.Id));
                     }
                 }
-                catch (Exception exception) when (
-                    exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                catch (Win32Exception exception) when (exception.NativeErrorCode != 87)
                 {
                     ProcessReadFailed?.Invoke(this, $"无法读取进程 {process.Id} 的完整路径或用户身份：{exception.Message}");
+                }
+                catch (Win32Exception exception) when (exception.NativeErrorCode == 87)
+                {
+                    // The process exited during enumeration.
                 }
             }
         }
@@ -246,49 +251,197 @@ public sealed class WindowsRunningProcessProvider : IRunningProcessProvider
         return values;
     }
 
-    private static string? GetUserSid(Process process)
-    {
-        if (!OpenProcessToken(process.Handle, TokenQuery, out var token))
-        {
-            return null;
-        }
-
-        using (token)
-        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-        {
-            return identity.User?.Value;
-        }
-    }
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool OpenProcessToken(
-        IntPtr processHandle,
-        uint desiredAccess,
-        out SafeAccessTokenHandle tokenHandle);
 }
 
 public sealed class WindowsProcessTerminator : IProcessTerminator
 {
     public async Task TerminateAsync(RunningProcessInfo processInfo, CancellationToken cancellationToken = default)
     {
-        using var process = Process.GetProcessById(processInfo.ProcessId);
-        var currentPath = process.MainModule?.FileName;
-        if (string.IsNullOrWhiteSpace(currentPath) ||
-            !string.Equals(
-                AccessControlService.NormalizeApplicationPath(currentPath),
-                AccessControlService.NormalizeApplicationPath(processInfo.ExecutablePath),
-                StringComparison.OrdinalIgnoreCase))
+        cancellationToken.ThrowIfCancellationRequested();
+        using var root = WindowsProcessAccess.Open(processInfo.ProcessId, WindowsProcessAccess.Query | WindowsProcessAccess.Synchronize);
+        if (root.IsInvalid)
+        {
+            throw new Win32Exception();
+        }
+
+        var current = WindowsProcessAccess.ReadIdentity(root, processInfo.ProcessId);
+        if (current.CreationTime != processInfo.CreationTime || !IsSameUser(current, processInfo) ||
+            !string.Equals(AccessControlService.NormalizeApplicationPath(current.ExecutablePath),
+                AccessControlService.NormalizeApplicationPath(processInfo.ExecutablePath), StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("进程已退出或 PID 已被其他程序复用。");
         }
 
-        if (Path.GetFileNameWithoutExtension(currentPath).StartsWith("FocusApp.", StringComparison.OrdinalIgnoreCase))
+        if (IsFocusApp(current))
         {
             throw new UnauthorizedAccessException("FocusApp 不会终止自身组件。");
         }
 
-        process.Kill(entireProcessTree: true);
-        await process.WaitForExitAsync(cancellationToken);
+        var descendants = new List<(RunningProcessInfo Process, SafeProcessHandle IdentityHandle)>();
+        try
+        {
+            var beforeSnapshot = DateTime.UtcNow.ToFileTimeUtc();
+            var children = WindowsProcessAccess.SnapshotChildren();
+            var parents = new Queue<RunningProcessInfo>();
+            var visited = new HashSet<int> { current.ProcessId, Environment.ProcessId };
+            parents.Enqueue(current);
+            while (parents.TryDequeue(out var parent))
+            {
+                foreach (var id in children[parent.ProcessId])
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!visited.Add(id)) continue;
+                    var child = WindowsProcessAccess.Open(id, WindowsProcessAccess.Query);
+                    var keep = false;
+                    try
+                    {
+                        if (child.IsInvalid) continue;
+                        var identity = WindowsProcessAccess.ReadIdentity(child, id);
+                        if (identity.CreationTime < parent.CreationTime || identity.CreationTime > beforeSnapshot ||
+                            !IsSameUser(identity, current) || IsFocusApp(identity)) continue;
+                        descendants.Add((identity, child));
+                        keep = true;
+                        parents.Enqueue(identity);
+                    }
+                    catch (Win32Exception)
+                    {
+                        // A disappearing or uninspectable descendant has no verified identity.
+                    }
+                    finally
+                    {
+                        if (!keep) child.Dispose();
+                    }
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            WindowsProcessAccess.Terminate(current);
+            Win32Exception? descendantFailure = null;
+            foreach (var (child, _) in descendants)
+            {
+                try { WindowsProcessAccess.Terminate(child); }
+                catch (Win32Exception exception) { descendantFailure ??= exception; }
+            }
+
+            while (WindowsProcessAccess.IsRunning(root))
+            {
+                await Task.Delay(50, cancellationToken);
+            }
+            if (descendantFailure is not null) throw descendantFailure;
+        }
+        finally
+        {
+            foreach (var (_, handle) in descendants) handle.Dispose();
+        }
     }
+
+    private static bool IsSameUser(RunningProcessInfo first, RunningProcessInfo second) =>
+        string.Equals(first.UserSid, second.UserSid, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsFocusApp(RunningProcessInfo process) =>
+        process.ProcessId == Environment.ProcessId ||
+        Path.GetFileNameWithoutExtension(process.ExecutablePath).StartsWith("FocusApp.", StringComparison.OrdinalIgnoreCase);
+}
+
+internal static class WindowsProcessAccess
+{
+    internal const uint Query = 0x1000;
+    internal const uint Synchronize = 0x100000;
+    private const uint TerminateAccess = 0x0001;
+    private const uint TokenQuery = 0x0008;
+    private const uint ProcessSnapshot = 0x00000002;
+
+    internal static SafeProcessHandle Open(int id, uint access) => OpenProcess(access, false, id);
+
+    internal static RunningProcessInfo ReadIdentity(SafeProcessHandle process, int id)
+    {
+        if (!GetProcessTimes(process, out var created, out _, out _, out _)) throw new Win32Exception();
+        if (!OpenProcessToken(process, TokenQuery, out var token)) throw new Win32Exception();
+        using (token)
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+        {
+            var sid = identity.User?.Value ?? throw new Win32Exception(1332);
+            var path = new StringBuilder(1024);
+            var size = path.Capacity;
+            if (!QueryFullProcessImageName(process, 0, path, ref size))
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (error != 122) throw new Win32Exception(error);
+                path.EnsureCapacity(32768);
+                size = path.Capacity;
+                if (!QueryFullProcessImageName(process, 0, path, ref size)) throw new Win32Exception();
+            }
+            return new RunningProcessInfo(id, path.ToString(), sid) { CreationTime = created };
+        }
+    }
+
+    internal static ILookup<int, int> SnapshotChildren()
+    {
+        using var snapshot = CreateToolhelp32Snapshot(ProcessSnapshot, 0);
+        if (snapshot.IsInvalid) throw new Win32Exception();
+        var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
+        var entries = new List<(int Parent, int Child)>();
+        if (!Process32First(snapshot, ref entry)) throw new Win32Exception();
+        do { entries.Add((entry.ParentProcessId, entry.ProcessId)); }
+        while (Process32Next(snapshot, ref entry));
+        var error = Marshal.GetLastWin32Error();
+        if (error != 18) throw new Win32Exception(error);
+        return entries.ToLookup(entry => entry.Parent, entry => entry.Child);
+    }
+
+    internal static void Terminate(RunningProcessInfo expected)
+    {
+        // The caller retains the original identity handle. The action handle is
+        // still checked before use, including the token and process start time.
+        using var process = Open(expected.ProcessId, Query | Synchronize | TerminateAccess);
+        if (process.IsInvalid) throw new Win32Exception();
+        if (!IsRunning(process)) return;
+        if (ReadIdentity(process, expected.ProcessId) != expected) throw new UnauthorizedAccessException("进程身份已变化。");
+        if (!TerminateProcess(process, 1))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (IsRunning(process)) throw new Win32Exception(error);
+        }
+    }
+
+    internal static bool IsRunning(SafeProcessHandle process) => WaitForSingleObject(process, 0) switch
+    {
+        0 => false,
+        258 => true,
+        _ => throw new Win32Exception()
+    };
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry
+    {
+        public uint Size;
+        public uint Usage;
+        public int ProcessId;
+        public nuint DefaultHeapId;
+        public uint ModuleId;
+        public uint ThreadCount;
+        public int ParentProcessId;
+        public int BasePriority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Executable;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(SafeProcessHandle process, out long creation, out long exit, out long kernel, out long user);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(SafeProcessHandle process, int flags, StringBuilder path, ref int size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint processId);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32First(SafeFileHandle snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32Next(SafeFileHandle snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 }

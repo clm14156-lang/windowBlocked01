@@ -6,6 +6,7 @@ verify-*/
 .verify/
 .codex-build/
 .dotnet/
+.dotnet-cli/
 *.user
 *.suo
 **/artifacts/*-validation/

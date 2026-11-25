@@ -1,4 +1,18 @@
 #define ServiceDirectory "{commonpf64}\FocusApp Service"
+#define ProductDeploymentKey "SOFTWARE\FocusTime\Deployments\{{9ED4ACF8-F19E-4DFD-863D-38E7CA3DEA62}"
+#ifndef ClientFileCount
+  #define ClientFileCount 0
+#endif
+
+#ifdef ProductionSigning
+  #ifdef UnsignedTestBuild
+    #error Select exactly one FocusTime build type.
+  #endif
+#else
+  #ifndef UnsignedTestBuild
+    #error Select either ProductionSigning or UnsignedTestBuild through Publish-Installer.ps1.
+  #endif
+#endif
 
 [Setup]
 AppId={{9ED4ACF8-F19E-4DFD-863D-38E7CA3DEA62}
@@ -10,6 +24,7 @@ DefaultGroupName=专注时光
 SetupIconFile={#AppIcon}
 UninstallDisplayIcon={app}\FocusTime.ico
 UninstallFilesDir={#ServiceDirectory}
+UninstallLogMode=overwrite
 PrivilegesRequired=admin
 SetupArchitecture=x64
 ArchitecturesAllowed=x64os
@@ -61,11 +76,17 @@ Source: "{#InstallerHelpersDir}\FocusAppInstallDirectory.ps1"; Flags: dontcopy
 Source: "{#PayloadDir}\FocusTime.InstallManifest.txt"; DestName: "FocusTime.ClientFiles.txt"; Flags: dontcopy
 Source: "{#RegisterServiceScript}"; Flags: dontcopy
 #include PayloadFileEntries
-Source: "{#InstallerHelpersDir}\*.ps1"; DestDir: "{#ServiceDirectory}"; Flags: ignoreversion
+Source: "{#InstallerHelpersDir}\InstallerLifecycle.ps1"; DestDir: "{#ServiceDirectory}"; Flags: ignoreversion
+Source: "{#InstallerHelpersDir}\FocusAppInstallDirectory.ps1"; DestDir: "{#ServiceDirectory}"; Flags: ignoreversion
+Source: "{#InstallerHelpersDir}\Launch-FocusApp.ps1"; DestDir: "{#ServiceDirectory}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\专注时光"; Filename: "{app}\FocusApp.Agent.exe"; Parameters: "--open"; WorkingDir: "{app}"; IconFilename: "{app}\FocusTime.ico"; BeforeInstall: ShowStartMenuProgress
 Name: "{autodesktop}\专注时光"; Filename: "{app}\FocusApp.Agent.exe"; Parameters: "--open"; WorkingDir: "{app}"; IconFilename: "{app}\FocusTime.ico"; BeforeInstall: ShowDesktopProgress
+
+[Registry]
+Root: HKLM64; Subkey: "{#ProductDeploymentKey}"; ValueType: string; ValueName: "ClientLocation"; ValueData: "{code:UserClientLocation}"; Flags: uninsdeletekey; Check: IsUserClientMode
+Root: HKLM64; Subkey: "{#ProductDeploymentKey}"; ValueType: string; ValueName: "ClientVolume"; ValueData: "{code:UserClientVolume}"; Check: IsUserClientMode
 
 [Code]
 #include "includes\DirectoryHandles.iss"

@@ -27,7 +27,14 @@ public sealed partial class NamedPipeIpcClient
                 overlapped | securitySqosPresent | securityIdentification, IntPtr.Zero);
             if (!handle.IsInvalid)
             {
-                try { return new NamedPipeClientStream(PipeDirection.InOut, isAsync: true, isConnected: true, handle); }
+                try
+                {
+#if FOCUSTIME_INSTALLED_CLIENT
+                    if (string.Equals(_pipeName, IpcProtocol.DefaultPipeName, StringComparison.OrdinalIgnoreCase))
+                        InstalledServicePipe.Verify(handle, "FocusAppService");
+#endif
+                    return new NamedPipeClientStream(PipeDirection.InOut, isAsync: true, isConnected: true, handle);
+                }
                 catch { handle.Dispose(); throw; }
             }
 

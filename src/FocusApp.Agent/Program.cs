@@ -13,7 +13,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Contains("--exit-for-uninstall", StringComparer.OrdinalIgnoreCase))
-            return ClientProcessShutdown.RunAsync().GetAwaiter().GetResult();
+            return ClientProcessShutdown.RunAsync(AppContext.BaseDirectory).GetAwaiter().GetResult();
         var launchAfterSetup = args.Contains("--launch-after-setup", StringComparer.OrdinalIgnoreCase);
         var openDesktop = launchAfterSetup || args.Contains("--open", StringComparer.OrdinalIgnoreCase);
         if (launchAfterSetup)

@@ -144,9 +144,12 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         try
         {
             string identity;
+            IpcClientRole? verifiedRole = null;
             try
             {
                 identity = _identityResolver.Resolve(pipe);
+                if (_identityResolver is IVerifiedPipeClientRole verifier)
+                    verifiedRole = verifier.ResolveRole(pipe, identity);
                 coordinator = _coordinatorProvider.GetForIdentity(identity);
                 if (!_applicationExit.Register(coordinator)) return;
             }
@@ -191,26 +194,29 @@ public sealed class NamedPipeServiceWorker : BackgroundService
                     blocked);
                 _ = WriteSafeAsync(pipe, writeGate, envelope, stoppingToken);
             };
-            agentProxyActionHandler = (_, action) =>
-            {
-                var envelope = IpcEnvelope.CreateEvent(
-                    IpcOperations.AgentProxyActionRequested,
-                    Interlocked.Increment(ref eventSequence),
-                    action);
-                _ = WriteSafeAsync(pipe, writeGate, envelope, stoppingToken);
-            };
-            agentStartupRegistrationActionHandler = (_, action) =>
-            {
-                var envelope = IpcEnvelope.CreateEvent(
-                    IpcOperations.AgentStartupRegistrationActionRequested,
-                    Interlocked.Increment(ref eventSequence),
-                    action);
-                _ = WriteSafeAsync(pipe, writeGate, envelope, stoppingToken);
-            };
             coordinator.AccessControlStateChanged += accessControlStateChangedHandler;
             coordinator.AccessBlocked += accessBlockedHandler;
-            coordinator.AgentProxyActionRequested += agentProxyActionHandler;
-            coordinator.AgentStartupRegistrationActionRequested += agentStartupRegistrationActionHandler;
+            if (verifiedRole is null or IpcClientRole.Agent)
+            {
+                agentProxyActionHandler = (_, action) =>
+                {
+                    var envelope = IpcEnvelope.CreateEvent(
+                        IpcOperations.AgentProxyActionRequested,
+                        Interlocked.Increment(ref eventSequence),
+                        action);
+                    _ = WriteSafeAsync(pipe, writeGate, envelope, stoppingToken);
+                };
+                agentStartupRegistrationActionHandler = (_, action) =>
+                {
+                    var envelope = IpcEnvelope.CreateEvent(
+                        IpcOperations.AgentStartupRegistrationActionRequested,
+                        Interlocked.Increment(ref eventSequence),
+                        action);
+                    _ = WriteSafeAsync(pipe, writeGate, envelope, stoppingToken);
+                };
+                coordinator.AgentProxyActionRequested += agentProxyActionHandler;
+                coordinator.AgentStartupRegistrationActionRequested += agentStartupRegistrationActionHandler;
+            }
 
             while (!stoppingToken.IsCancellationRequested && pipe.IsConnected)
             {
@@ -231,7 +237,7 @@ public sealed class NamedPipeServiceWorker : BackgroundService
                 }
 
                 var requestTask = HandleRequestAsync(
-                    coordinator, pipe, writeGate, request, focusConnectionId, connectionCancellation.Token);
+                    coordinator, pipe, writeGate, request, verifiedRole, focusConnectionId, connectionCancellation.Token);
                 requestTasks.TryAdd(requestTask, 0);
                 _ = requestTask.ContinueWith(
                     completed => requestTasks.TryRemove(completed, out _),
@@ -289,12 +295,21 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         }
     }
 
-    private static IpcErrorResult? ValidateRequest(IpcEnvelope request)
+    private static IpcErrorResult? ValidateRequest(IpcEnvelope request, IpcClientRole? verifiedRole)
     {
-        if (request.Kind != IpcMessageKind.Request || request.RequestId == Guid.Empty || request.ClientRole is null)
+        if (request.Kind != IpcMessageKind.Request || request.RequestId == Guid.Empty ||
+            request.ClientRole is not (IpcClientRole.Agent or IpcClientRole.Desktop))
         {
             return new IpcErrorResult(IpcErrorCode.InvalidRequest, "IPC 请求格式无效。");
         }
+
+        if (verifiedRole is { } role && request.ClientRole != role)
+            return new IpcErrorResult(IpcErrorCode.UnauthorizedClient, "IPC 请求角色与已验证的客户端进程不一致。");
+
+        if (request.ClientRole != IpcClientRole.Agent && request.Operation is (
+            IpcOperations.AgentProxyActionResult or IpcOperations.AgentStartupRegistrationActionResult or
+            IpcOperations.AgentProxyReconciliationResult or IpcOperations.UpdateAccessControlUpstream))
+            return new IpcErrorResult(IpcErrorCode.UnauthorizedClient, "此操作仅供托盘 Agent 使用。");
 
         if (request.ProtocolVersion != IpcProtocol.CurrentVersion)
         {
@@ -331,10 +346,11 @@ public sealed class NamedPipeServiceWorker : BackgroundService
         NamedPipeServerStream pipe,
         SemaphoreSlim writeGate,
         IpcEnvelope request,
+        IpcClientRole? verifiedRole,
         Guid focusConnectionId,
         CancellationToken stoppingToken)
     {
-        var validationError = ValidateRequest(request);
+        var validationError = ValidateRequest(request, verifiedRole);
         if (validationError is null && request.Operation is ApplicationExitIpc.Prepare or ApplicationExitIpc.Cancel or ApplicationExitIpc.Commit)
         {
             IpcEnvelope exitResponse;

@@ -35,11 +35,7 @@ if ($registered) {
 
 # Users may start the protected service on demand, but may not stop it through
 # SCM and thereby bypass the service-side forced-focus exit decision.
-$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
-$sddlOutput = & $sc sdshow $serviceName
-if ($LASTEXITCODE -ne 0) { throw 'Could not read the service access descriptor.' }
-$sddl = ($sddlOutput | Where-Object { $_ -match '^D:' } | Select-Object -First 1).Trim()
-$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new((Get-FocusAppServiceDacl $serviceName))
 $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
 $hasStart = $false
 foreach ($ace in $descriptor.DiscretionaryAcl) {
@@ -50,11 +46,12 @@ if (!$hasStart) {
     $descriptor.DiscretionaryAcl.InsertAce($descriptor.DiscretionaryAcl.Count,
         [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]::None,
             [Security.AccessControl.AceQualifier]::AccessAllowed, 0x10, $users, $false, $null))
-    & $sc sdset $serviceName $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::All) | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'Could not grant on-demand service start access.' }
+    Set-FocusAppServiceDacl $serviceName $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
 }
 
-& (Join-Path ([Environment]::SystemDirectory) 'sc.exe') failure $serviceName 'reset=' 86400 'actions=' 'restart/3000/restart/10000/restart/30000'
-if ($LASTEXITCODE -ne 0) { throw 'Could not configure Windows service recovery.' }
+if (!$registered) {
+    & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') failure $serviceName 'reset=' 86400 'actions=' 'restart/3000/restart/10000/restart/30000'
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure Windows service recovery.' }
+}
 
 Start-Service -Name $serviceName

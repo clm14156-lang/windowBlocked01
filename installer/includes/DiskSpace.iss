@@ -5,6 +5,9 @@ const
   BytesPerMB = 1048576;
   BytesPerGB = 1073741824;
 
+var
+  UserClientMode: Boolean;
+
 function InstallDrive(const Path: String): String;
 begin
   Result := Uppercase(ExtractFileDrive(Trim(Path)));
@@ -18,6 +21,11 @@ begin
   if Drive = ClientDrive then Result := ClientBytes;
   if Drive = InstallDrive(ExpandConstant('{#ServiceDirectory}')) then Result := Result + ServiceBytes + HelperBytes;
   if Drive = InstallDrive(ExpandConstant('{tmp}')) then Result := Result + ServiceBytes;
+  if UserClientMode then
+  begin
+    if Drive = InstallDrive(ExpandConstant('{#ServiceDirectory}')) then Result := Result + ClientBytes;
+    if Drive = InstallDrive(ExpandConstant('{tmp}')) then Result := Result + ClientBytes;
+  end;
 end;
 
 function FormatRequiredSpace(Bytes: Int64): String;
