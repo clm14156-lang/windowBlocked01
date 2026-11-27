@@ -1,16 +1,17 @@
 namespace FocusApp.Desktop.ViewModels;
 
-public enum SyncDisplayState { Waiting, Synced, Failed, Unsupported, Local }
+public enum SyncDisplayState { Waiting, Synced, Failed, Unsupported, Local, Syncing }
 
 public sealed record SyncCategoryPresentation(string Name, string Description, string Icon, SyncDisplayState State)
 {
     public string StorageLabel => State switch
     {
-        SyncDisplayState.Synced => "云端同步",
-        SyncDisplayState.Failed => "云端同步失败",
+        SyncDisplayState.Synced => "已同步",
+        SyncDisplayState.Failed => "同步失败",
         SyncDisplayState.Local => "仅本地保存",
         SyncDisplayState.Unsupported => "暂未支持",
-        _ => "正在同步..."
+        SyncDisplayState.Syncing => "正在同步",
+        _ => "待同步"
     };
 
     public string Status => State switch
@@ -19,7 +20,8 @@ public sealed record SyncCategoryPresentation(string Name, string Description, s
         SyncDisplayState.Failed => "同步失败",
         SyncDisplayState.Unsupported => "暂未支持",
         SyncDisplayState.Local => "仅保存在本机",
-        _ => "正在同步..."
+        SyncDisplayState.Syncing => "正在同步",
+        _ => "待同步"
     };
 }
 
@@ -28,9 +30,10 @@ public sealed record CloudSyncPresentation(SyncDisplayState State, string Descri
 {
     public string Title => State switch
     {
-        SyncDisplayState.Synced => "云端同步",
-        SyncDisplayState.Failed => "云端同步失败",
-        _ => "正在同步..."
+        SyncDisplayState.Synced => "已同步",
+        SyncDisplayState.Failed => "同步失败",
+        SyncDisplayState.Syncing => "正在同步",
+        _ => "待同步"
     };
     public bool IsRetrying { get; init; }
     public string ActionLabel => IsRetrying ? "重试中..." : "重试";
@@ -45,7 +48,7 @@ public sealed record CloudSyncPresentation(SyncDisplayState State, string Descri
         string pending, DateTimeOffset? lastSynced = null, DateTimeOffset? lastAttempt = null, bool busy = false,
         bool retrying = false)
     {
-        var state = busy ? SyncDisplayState.Waiting :
+        var state = records == SyncDisplayState.Syncing || websites == SyncDisplayState.Syncing ? SyncDisplayState.Syncing :
             records == SyncDisplayState.Failed || websites == SyncDisplayState.Failed ? SyncDisplayState.Failed
             : records == SyncDisplayState.Synced && websites == SyncDisplayState.Synced ? SyncDisplayState.Synced : SyncDisplayState.Waiting;
         return new(state, description, pending, lastSynced, lastAttempt, busy,

@@ -10,13 +10,16 @@ using System.Text.Json;
 
 namespace FocusApp.Desktop.Services.Cloud;
 
-public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSessionClient, IFocusUploadClient, IFocusDownloadClient, ICloudConnectionProbe
+public sealed partial class CloudAccountClient : ILoginCaptchaClient, ICloudSessionEvents, IFocusUploadClient, IFocusDownloadClient, ICloudConnectionProbe
 {
     private readonly HttpClient http;
     private readonly ICredentialStore store;
     private readonly SemaphoreSlim gate = new(1, 1);
     private CredentialState? state;
+    public event Func<Task>? SessionEnding;
     public event EventHandler? SessionEnded;
+    public string? LastSessionEndCode { get; private set; }
+    internal Func<Task<bool>>? BeforeLoginAsync { get; set; }
     public event EventHandler? IdentityChanged;
     internal event EventHandler? ServerResponded;
     internal event EventHandler? ServerConnectionFailed;
@@ -70,10 +73,10 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
         catch (Exception error) when (error is HttpRequestException or System.IO.IOException or JsonException) { return false; }
     }
 
-    private void Save(CredentialState updated)
+    private void Save(CredentialState updated, bool notifyIdentity = true)
     {
         var previous=state?.Tokens?.SessionId;store.Save(updated);state=updated;
-        if(previous!=updated.Tokens?.SessionId)IdentityChanged?.Invoke(this,EventArgs.Empty);
+        if(notifyIdentity && previous!=updated.Tokens?.SessionId)IdentityChanged?.Invoke(this,EventArgs.Empty);
     }
 
     public Task<CloudAccount> LoginAsync(string email, string password) => LoginAsync(email, password, null);
@@ -84,6 +87,8 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
         try
         {
             // Persist the installation identity before the first network request.
+            if (BeforeLoginAsync is not null && !await BeforeLoginAsync())
+                throw new CloudApiException("local_focus_pending");
             Save(State);
             await DrainLogoutsAsync();
             var tokens = await PostAsync<CloudTokens>("login", new { email, password,
@@ -116,7 +121,14 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
             if (tokens is null) return null;
             try
             {
+                var previousAccess = tokens.AccessToken;
                 tokens = await EnsureTokensAsync();
+                // The refresh response already contains a freshly authenticated profile.
+                if (tokens.AccessToken != previousAccess)
+                {
+                    MembershipProfileObserved?.Invoke(this, tokens.User);
+                    return Account(tokens);
+                }
                 using var response = await SendAuthorizedAsync(HttpMethod.Get, "api/v1/auth/me");
                 var user = await response.Content.ReadFromJsonAsync<CloudProfile>() ?? throw new JsonException();
                 if (user.Id != tokens.User.Id || user.Id == Guid.Empty)
@@ -125,7 +137,7 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
                 return Account(user);
             }
             catch (CloudApiException ex) when (IsInvalidSession(ex))
-            { EndSession(); return null; }
+            { await EndSessionAsync(ex.Code); return null; }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             { return Account(tokens) with { IsOffline = true, Membership = MembershipType.Normal }; }
         }
@@ -161,13 +173,25 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
 
     private static bool IsInvalidSession(CloudApiException error) =>
         error.StatusCode is null or HttpStatusCode.Unauthorized &&
-        error.Code is "authentication_required" or "invalid_session" or "session_expired" or "refresh_reused";
+        error.Code is "authentication_required" or "invalid_session" or "session_expired" or "refresh_reused" or "session_replaced";
 
-    private void EndSession()
+    private async Task EndSessionAsync(string? code = null)
     {
-        var hadSession = State.Tokens is not null;
-        Save(State with { Tokens = null, RefreshRequestId = null });
-        if (hadSession) SessionEnded?.Invoke(this, EventArgs.Empty);
+        if (State.Tokens is null) return;
+        LastSessionEndCode = code;
+        // Stop cloud access before draining local writes. Delay the account-scope
+        // notification until the current focus has been persisted.
+        Save(State with { Tokens = null, RefreshRequestId = null }, notifyIdentity: false);
+        try
+        {
+            if (SessionEnding is { } handlers)
+                foreach (Func<Task> handler in handlers.GetInvocationList()) await handler();
+        }
+        finally
+        {
+            IdentityChanged?.Invoke(this, EventArgs.Empty);
+            SessionEnded?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private async Task<CloudTokens> EnsureTokensAsync(bool forceRefresh = false, CancellationToken token = default)
@@ -177,6 +201,7 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
             throw new CloudApiException("invalid_session");
         if (forceRefresh || State.RefreshRequestId is not null || tokens.AccessTokenExpiresAtUtc <= DateTimeOffset.UtcNow.AddMinutes(1))
         {
+            var previous = tokens;
             Save(State with { RefreshRequestId = State.RefreshRequestId ?? Guid.NewGuid() });
             var payload = new { tokens.RefreshToken, requestId = State.RefreshRequestId };
             try { tokens = await PostAsync<CloudTokens>("refresh", payload, token); }
@@ -186,37 +211,15 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
                 await Task.Delay(250, token);
                 tokens = await PostAsync<CloudTokens>("refresh", payload, token);
             }
+            if (tokens.User.Id != previous.User.Id || tokens.SessionId != previous.SessionId || tokens.DeviceId != previous.DeviceId)
+                throw new CloudApiException("invalid_session");
             Save(State with { Tokens = tokens, RefreshRequestId = null });
         }
         return tokens;
     }
 
-    public async Task<IReadOnlyList<CloudDevice>> GetDevicesAsync()
-    {
-        await gate.WaitAsync();
-        try
-        {
-            using var response = await SendAuthorizedAsync(HttpMethod.Get, "api/v1/me/devices");
-            return await response.Content.ReadFromJsonAsync<List<CloudDevice>>() ?? throw new JsonException();
-        }
-        finally { gate.Release(); }
-    }
-    public Task RevokeDeviceAsync(Guid deviceId) => RevokeAsync(HttpMethod.Delete,
-        "api/v1/me/devices/" + deviceId + "/sessions", deviceId, null, false);
-    public Task RevokeSessionAsync(Guid sessionId) => RevokeAsync(HttpMethod.Delete,
-        "api/v1/me/sessions/" + sessionId, null, sessionId, false);
-    public Task LogoutAllAsync() => RevokeAsync(HttpMethod.Post, "api/v1/auth/logout-all", null, null, true);
+    internal event Action<SyncSections, bool>? SyncRequestChanged;
 
-    private async Task RevokeAsync(HttpMethod method, string path, Guid? deviceId, Guid? sessionId, bool all)
-    {
-        await gate.WaitAsync();
-        try
-        {
-            using var response = await SendAuthorizedAsync(method, path);
-            if (all || State.Tokens?.DeviceId == deviceId || State.Tokens?.SessionId == sessionId) EndSession();
-        }
-        finally { gate.Release(); }
-    }
     private async Task<HttpResponseMessage> SendAuthorizedAsync(HttpMethod method, string path, object? body=null,
         Guid? expectedUser=null, CancellationToken cancellationToken=default, FocusUploadIdentity? syncAccount = null)
     {
@@ -234,6 +237,10 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
                 if(body is not null)request.Content=JsonContent.Create(body);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
                 HttpResponseMessage response;
+                var sections = syncAccount is null ? SyncSections.None :
+                    path.StartsWith("api/v1/sync/website-rules", StringComparison.Ordinal) ? SyncSections.Websites :
+                    path.StartsWith("api/v1/sync/versions", StringComparison.Ordinal) ? SyncSections.All : SyncSections.Focus;
+                if (sections != SyncSections.None) SyncRequestChanged?.Invoke(sections, true);
                 try { response = await http.SendAsync(request, cancellationToken); }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
                     error is HttpRequestException or OperationCanceledException)
@@ -241,24 +248,26 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
                     ServerConnectionFailed?.Invoke(this, EventArgs.Empty);
                     throw;
                 }
+                finally { if (sections != SyncSections.None) SyncRequestChanged?.Invoke(sections, false); }
                 ServerResponded?.Invoke(this, EventArgs.Empty);
-                if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
-                { response.Dispose(); continue; }
                 try { await EnsureAsync(response); return response; }
+                catch (CloudApiException error) when (response.StatusCode == HttpStatusCode.Unauthorized &&
+                    attempt == 0 && error.Code != "session_replaced")
+                { response.Dispose(); continue; }
                 catch { response.Dispose(); throw; }
             }
             throw new CloudApiException("invalid_session");
         }
         catch (CloudApiException error) when (IsInvalidSession(error))
         {
-            if (syncAccount is null) EndSession();
+            if (syncAccount is null) await EndSessionAsync(error.Code);
             else if (tokens is not null)
             {
                 await gate.WaitAsync(cancellationToken);
                 try
                 {
                     if (State.Tokens?.SessionId == tokens.SessionId && State.Tokens.AccessToken == tokens.AccessToken)
-                        EndSession();
+                        await EndSessionAsync(error.Code);
                 }
                 finally { gate.Release(); }
             }
@@ -283,7 +292,7 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
                     token: token);
             }
             catch (CloudApiException error) when (IsInvalidSession(error))
-            { EndSession(); throw; }
+            { await EndSessionAsync(error.Code); throw; }
         }
         finally { gate.Release(); }
     }
@@ -402,8 +411,11 @@ public sealed partial class CloudAccountClient : ILoginCaptchaClient, IDeviceSes
             problem = await response.Content.ReadFromJsonAsync<CloudProblem>();
         }
         catch (JsonException) { }
-        throw new CloudApiException(problem?.Code ?? code, problem?.Captcha) { StatusCode = response.StatusCode };
+        var failure = response.StatusCode == HttpStatusCode.Unauthorized && problem?.Reason == "session_replaced" &&
+            problem.Code is "authentication_required" or "invalid_session" or "session_expired"
+            ? "session_replaced" : problem?.Code ?? code;
+        throw new CloudApiException(failure, problem?.Captcha) { StatusCode = response.StatusCode };
     }
 
-    private sealed record CloudProblem(string? Code, LoginCaptchaChallenge? Captcha);
+    private sealed record CloudProblem(string? Code, LoginCaptchaChallenge? Captcha, string? Reason);
 }

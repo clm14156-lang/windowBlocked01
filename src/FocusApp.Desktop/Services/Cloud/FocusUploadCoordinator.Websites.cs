@@ -4,13 +4,14 @@ namespace FocusApp.Desktop.Services.Cloud;
 
 public sealed partial class FocusUploadCoordinator
 {
-    private async Task<(bool Confirmed, string? Rejection)> SyncWebsiteChangesAsync(FocusUploadIdentity account,
+    private async Task<(bool Confirmed, string? Rejection, int ObservedEdits)> SyncWebsiteChangesAsync(FocusUploadIdentity account,
         CancellationToken token, bool pullChanges, bool retryConflicts, long? confirmedRevision, bool forceUpload)
     {
         var accountSession = service.AccountSession;
         // Keep the same cutoff throughout the attempt. A batch created after this one
         // has drained keeps its own deadline, even while a pull or an acknowledgement is in flight.
         var cutoff = DateTimeOffset.UtcNow - (forceUpload ? TimeSpan.Zero : websiteBatchDelay);
+        var observedEdits = Volatile.Read(ref websiteEdits);
         var delta = retryConflicts
             ? await service.FocusSyncRequestAsync<ReadWebsiteDelta, WebsiteDeltaState>(WebsiteSyncIpc.ReadDelta,
                 new(true, ExpectedAccountSession: accountSession), token)
@@ -59,6 +60,7 @@ public sealed partial class FocusUploadCoordinator
             }
             else
             {
+                websitePending = delta.BatchStartedAtUtc is not null;
                 if (delta.BatchStartedAtUtc is { } started)
                 {
                     var remaining = started + websiteBatchDelay - DateTimeOffset.UtcNow;
@@ -66,8 +68,9 @@ public sealed partial class FocusUploadCoordinator
                         pullWebsiteChanges: false);
                 }
                 return (confirmed && delta.BatchStartedAtUtc is null,
-                    delta.HasConflicts ? rejection ?? "website_rules_changed" : null);
+                    delta.HasConflicts ? rejection ?? "website_rules_changed" : null, observedEdits);
             }
+            observedEdits = Volatile.Read(ref websiteEdits);
             delta = await ReadDueEditsAsync();
         }
 

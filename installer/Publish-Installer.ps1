@@ -6,6 +6,9 @@ param(
     [ValidatePattern('^[0-9a-fA-F]{64}$')]
     [string]$InnoCompilerSha256,
     [uri]$ApiBaseUrl,
+    [uri]$MembershipUrl,
+    [string]$MembershipTrustFile,
+    [switch]$SkipMembershipServerCheck,
     [switch]$ReusePublish,
     [switch]$UnsignedTestBuild,
     [string]$SignToolPath,
@@ -38,10 +41,27 @@ if ($ApiBaseUrl -and (!$ApiBaseUrl.IsAbsoluteUri -or $ApiBaseUrl.Scheme -ne 'htt
         $ApiBaseUrl.UserInfo -or $ApiBaseUrl.Query -or $ApiBaseUrl.Fragment -or !$ApiBaseUrl.AbsolutePath.EndsWith('/'))) {
     throw 'The release API URL must be absolute HTTPS, end in /, and contain no credentials, query or fragment.'
 }
+if (!$UnsignedTestBuild -and !$MembershipUrl) {
+    throw 'A formal release requires an explicit HTTPS -MembershipUrl.'
+}
+if ($MembershipUrl -and (!$MembershipUrl.IsAbsoluteUri -or $MembershipUrl.Scheme -ne 'https' -or
+        $MembershipUrl.UserInfo -or $MembershipUrl.Query -or $MembershipUrl.Fragment)) {
+    throw 'The membership page URL must be absolute HTTPS and contain no credentials, query or fragment.'
+}
 if (!$UnsignedTestBuild -and $ReusePublish) {
     throw 'A formal release requires a fresh production publish. -ReusePublish is only for unsigned test builds.'
 }
 $productionBuild = (!$UnsignedTestBuild).ToString().ToLowerInvariant()
+if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Packaging requires PowerShell 7.2 or later.' }
+if ($SkipMembershipServerCheck -and !$UnsignedTestBuild) { throw 'A formal release must verify the running membership signing key.' }
+. (Join-Path $PSScriptRoot 'MembershipReleaseTrust.ps1')
+if (!$MembershipTrustFile) { $MembershipTrustFile = Join-Path $repository 'src\FocusApp.Service\Config\MembershipTrust.json' }
+$effectiveApi = if ($ApiBaseUrl) { $ApiBaseUrl } else { [uri]'http://127.0.0.1:5080/' }
+$releaseTrust = Get-FocusTimeMembershipReleaseTrust -ApiBaseUrl $effectiveApi -TrustFile $MembershipTrustFile -SkipServerCheck:$SkipMembershipServerCheck
+$trustInputDirectory = Join-Path $work 'release-input'
+New-Item -ItemType Directory -Path $trustInputDirectory -Force | Out-Null
+$trustInput = Join-Path $trustInputDirectory 'MembershipTrust.json'
+$releaseTrust | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $trustInput -Encoding utf8
 
 function Assert-ToolPublisher([string]$Path, [string]$Organization) {
     $tool = Get-Item -LiteralPath $Path
@@ -175,7 +195,8 @@ foreach ($component in $components) {
         $project = Join-Path $repository "src\$component\$component.csproj"
         & $dotnetCli publish $project -c Release -r win-x64 --self-contained true -o $output `
             "-p:Version=$Version" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:InstallerBuild=true `
-            "-p:FocusTimeProduction=$productionBuild" "-p:RuntimeFrameworkVersion=$runtimeVersion" @restoreArguments
+            "-p:FocusTimeProduction=$productionBuild" "-p:RuntimeFrameworkVersion=$runtimeVersion" `
+            "-p:MembershipTrustConfiguration=$trustInput" @restoreArguments
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $component." }
     }
     $executable = Get-Item -LiteralPath (Join-Path $output "$component.exe")
@@ -215,6 +236,10 @@ foreach ($required in 'hostfxr.dll', 'coreclr.dll', 'PresentationFramework.dll',
     if (!$merged.ContainsKey($required)) { throw "Incomplete publish output: $required" }
 }
 
+# Also rejects stale -ReusePublish output: check the resource inside the executable that will ship.
+& (Join-Path $servicePayload 'FocusApp.Service.exe') --membership-trust validate $effectiveApi.AbsoluteUri $releaseTrust.requiredKeyId (Get-FileHash -LiteralPath $trustInput -Algorithm SHA256).Hash
+if ($LASTEXITCODE -ne 0) { throw 'Published service membership trust does not match the selected API/server. Rebuild without -ReusePublish.' }
+
 foreach ($required in 'FocusApp.Service.exe', 'hostfxr.dll', 'coreclr.dll', 'e_sqlite3.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $servicePayload $required) -PathType Leaf)) { throw "Incomplete service publish output: $required" }
 }
@@ -249,13 +274,21 @@ if ($ApiBaseUrl) {
 } else {
     Write-Warning 'No HTTPS API URL is configured. This package uses the existing local development endpoint.'
 }
+if ($MembershipUrl) {
+    Set-Content -LiteralPath (Join-Path $payload 'FocusTime.MembershipUrl.txt') -Value $MembershipUrl.AbsoluteUri -Encoding UTF8
+    $installedFiles += 'FocusTime.MembershipUrl.txt'
+} else {
+    Write-Warning 'No membership page URL is configured. Account menu website navigation is unavailable in this test package.'
+}
 if (!$UnsignedTestBuild) {
     $buildInfo = 'FocusTime.BuildInfo.json'
     $lockHashes = Get-ChildItem -LiteralPath (Join-Path $repository 'src') -Filter 'packages*.lock.json' -Recurse -File |
         Where-Object { $_.DirectoryName -eq (Join-Path $repository "src\$($_.Directory.Name)") } |
         ForEach-Object { [ordered]@{ project = $_.Directory.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash } }
     [ordered]@{ version = $Version; revision = $sourceRevision; sdk = $sdkVersion; runtime = $runtimeVersion;
-        compilerSha256 = $compilerHash; dependencyLocks = @($lockHashes) } | ConvertTo-Json -Depth 4 |
+        compilerSha256 = $compilerHash; dependencyLocks = @($lockHashes);
+        membershipApiBaseUrl = $effectiveApi.AbsoluteUri; membershipKeyId = $releaseTrust.requiredKeyId;
+        membershipTrustSha256 = (Get-FileHash -LiteralPath $trustInput -Algorithm SHA256).Hash } | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $payload $buildInfo) -Encoding UTF8
     $installedFiles += $buildInfo
 }

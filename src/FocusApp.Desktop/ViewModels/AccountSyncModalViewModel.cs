@@ -54,12 +54,14 @@ public sealed class AccountSyncModalViewModel : INotifyPropertyChanged
 
     public void Open(string email)
     {
+        if (IsOpen) return;
         var separator = email.LastIndexOf('@');
         MaskedEmail = separator > 0 && separator < email.Length - 1
             ? $"{email[0]}***{email[separator..]}"
             : "—";
         WebsiteStatus = string.Empty;
         IsOpen = true;
+        if (FocusUploads is not null) _ = FocusUploads.SyncPendingOnOpenAsync();
     }
 
     private void Close()
@@ -76,7 +78,6 @@ public sealed class AccountSyncModalViewModel : INotifyPropertyChanged
         var address = action switch
         {
             "ChangePassword" => AccountWebsiteLinks.ChangePassword,
-            "ManageDevices" => AccountWebsiteLinks.ManageDevices,
             "DeleteAccount" => AccountWebsiteLinks.DeleteAccount,
             _ => null
         };

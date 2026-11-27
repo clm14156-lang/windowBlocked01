@@ -366,8 +366,8 @@
     <system:String x:Key="VipBenefitCharacterHint">选择喜欢的角色，陪伴每次专注</system:String>
     <system:String x:Key="VipBenefitStatistics">高级统计分析</system:String>
     <system:String x:Key="VipBenefitStatisticsHint">深度专注洞察</system:String>
-    <system:String x:Key="VipBenefitSync">多设备同步</system:String>
-    <system:String x:Key="VipBenefitSyncHint">跨端无缝同步</system:String>
+    <system:String x:Key="VipBenefitSync">云端备份与恢复</system:String>
+    <system:String x:Key="VipBenefitSyncHint">更换电脑后恢复记录</system:String>
     <system:String x:Key="VipPlanMonthly">月会员</system:String>
     <system:String x:Key="VipPlanMonthlyPrice">15</system:String>
     <system:String x:Key="VipPlanMonthlyUnit">/月</system:String>
@@ -386,19 +386,12 @@
     <system:String x:Key="VipUpgradeYearlyAction">开通年会员 · ¥98</system:String>
     <system:String x:Key="VipUpgradeLifetimeAction">开通永久会员 · ¥198</system:String>
     <system:String x:Key="VipLaterAction">暂不考虑</system:String>
-    <system:String x:Key="MembershipCenterClose">关闭会员中心</system:String>
-    <system:String x:Key="MembershipCenterTitle">会员中心</system:String>
     <system:String x:Key="StatisticsOverviewTab">总览</system:String>
     <system:String x:Key="StatisticsCalendarTab">日历</system:String>
     <system:String x:Key="StatisticsGoalsTab">目标</system:String>
     <system:String x:Key="StatisticsReturnToTodayTooltip">回到今天</system:String>
-    <system:String x:Key="MembershipPremiumTitle">高级会员</system:String>
-    <system:String x:Key="MembershipDaysPrefix" xml:space="preserve">剩余 </system:String>
-    <system:String x:Key="MembershipDaysUnit" xml:space="preserve"> 天</system:String>
-    <system:String x:Key="MembershipRenew">立即续费</system:String>
     <system:String x:Key="AccountSyncClose">关闭账号与同步窗口</system:String>
     <system:String x:Key="AccountSyncTitle">账号与同步</system:String>
-    <system:String x:Key="AccountSyncDevicesTitle">登录设备</system:String>
     <system:String x:Key="AccountSyncSecurityTitle">账号安全</system:String>
     <system:String x:Key="AccountSyncLoginEmail">登录邮箱</system:String>
     <system:String x:Key="AccountSyncPassword">登录密码</system:String>

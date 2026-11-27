@@ -24,8 +24,6 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
     private readonly object requestGate = new();
     private readonly SemaphoreSlim scheduleChanged = new(0, 1);
     private readonly TimeSpan websiteBatchDelay;
-    private CancellationTokenSource? notificationLifetime;
-    private TaskCompletionSource? notificationRetryNow;
     private long? focusDue;
     private long? websitesDue;
     private SyncSections retryRequested;
@@ -35,8 +33,11 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
     private bool wasCloudOffline;
     private int focusEdits;
     private int websiteEdits;
+    private int focusScheduleEpoch;
+    private int websiteScheduleEpoch;
     private bool draining;
     private bool disposed;
+    private bool deferLocalSignOut;
     private readonly SynchronizationContext? context = SynchronizationContext.Current;
     private readonly Dispatcher? dispatcher = Dispatcher.FromThread(Thread.CurrentThread);
     private readonly LocalFocusRecordRecovery? recovery;
@@ -59,6 +60,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
         this.completionStatus=completionStatus;
         this.service=service;this.cloud=cloud;
         accountClient = service.UsesAccountIsolation ? cloud as CloudAccountClient : null;
+        if (cloud is CloudAccountClient httpClient) httpClient.SyncRequestChanged += SyncRequestChanged;
         automaticSync = startTimer;
         this.connectionMonitor = connectionMonitor;
         this.websiteBatchDelay = websiteBatchDelay ?? TimeSpan.FromMinutes(5);
@@ -85,6 +87,20 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
     }
     public void ConfirmAccount() => UpdateAccount(accountClient?.CurrentUploadIdentity);
     public void SuspendForLogout() => UpdateAccount(null);
+    internal void SuspendForSessionEnd()
+    {
+        deferLocalSignOut = true;
+        generation++;
+        accountLifetime.Cancel();
+        lock (requestGate) { focusDue = websitesDue = null; retryRequested = SyncSections.None; SignalScheduleChanged(); }
+        completionStatus?.CancelUploads();
+        Status = "登录已失效，本地记录及待上传数据已保留。";
+    }
+    internal void CompleteSessionEnd()
+    {
+        deferLocalSignOut = false;
+        UpdateAccount(null);
+    }
     internal void ObserveFocusEnded() => RequestFocusUpload();
 
     internal void ObserveStatisticsOpened() => RequestSync(sections: SyncSections.Focus);
@@ -107,11 +123,11 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
 
     private void ResetAccount()
     {
+        deferLocalSignOut = false;
         generation++;
         accountLifetime.Cancel();
         accountLifetime.Dispose();
         accountLifetime = new();
-        StopNotifications();
         lock (requestGate)
         {
             focusDue = websitesDue = null;
@@ -135,14 +151,15 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
 
     private async Task RefreshAccountAsync()
     {
+        if (deferLocalSignOut) return;
         if (accountClient is not null)
             await RunSafeAsync(async () => { await EnsureAccountBoundAsync(); });
-        StartNotifications();
         RequestSync(retry: true);
     }
 
     private void CloudIdentityChanged(object? sender, EventArgs e)
     {
+        if (deferLocalSignOut && accountClient?.CurrentUploadIdentity is null) return;
         if (accountClient is not null) UpdateAccount(accountClient.CurrentUploadIdentity);
         else
         {
@@ -159,7 +176,6 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
         else
         {
             accountBound = false;
-            StopNotifications();
             completionStatus?.CancelUploads();
             if (identity is not null || requestedAccount is not null)
                 SetConnectionFailure("本地服务未连接，待同步数据已保留。");
@@ -171,6 +187,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
         if (e.HasFocusSyncChanges) RequestFocusUpload();
         if (e.HasWebsiteSyncChanges)
         {
+            websitePending = true;
             Interlocked.Increment(ref websiteEdits);
             websiteServerConfirmed = false;
             RequestSync(sections: SyncSections.Websites, delay: websiteBatchDelay, pullWebsiteChanges: false);
@@ -195,17 +212,11 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
             if (identity is not null || requestedAccount is not null)
                 SetConnectionFailure("服务器未就绪或无法连接，待同步数据已保留。");
         }
-        if (e.PropertyName == nameof(CloudConnectionMonitor.IsUnavailable) && connectionMonitor?.IsUnavailable == true)
-        {
-            StopNotifications();
-        }
         if (e.PropertyName == nameof(CloudConnectionMonitor.IsReachable) && connectionMonitor?.IsReachable == true)
         {
             completionStatus?.SetOffline(false);
             focusRetry.Reset();
             websiteRetry.Reset();
-            notificationRetryNow?.TrySetResult();
-            StartNotifications();
             RequestSync(retry: true, delay: TimeSpan.Zero, forceWebsiteUpload: wasCloudOffline);
             wasCloudOffline = false;
         }
@@ -232,12 +243,12 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
 
     private void EnqueueSync(bool retry, SyncSections sections, TimeSpan delay, bool forceWebsiteUpload, bool pullWebsiteChanges)
     {
-        if (disposed || !automaticSync || accountClient is not null && requestedAccount is null) return;
+        if (disposed || deferLocalSignOut || !automaticSync || accountClient is not null && requestedAccount is null) return;
         lock (requestGate)
         {
             var now = Environment.TickCount64;
             var due = now + (long)delay.TotalMilliseconds;
-            // Local edits, ready notifications and successful health probes must
+            // Local edits and successful health probes must
             // not bypass a failed endpoint's cooldown. Explicit retries bypass it.
             var focusAttempt = Math.Max(due, now + (long)Math.Ceiling(focusRetry.Remaining.TotalMilliseconds));
             var websiteAttempt = Math.Max(due, now + (long)Math.Ceiling(websiteRetry.Remaining.TotalMilliseconds));
@@ -316,7 +327,8 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
             if (version != generation) return;
             if (service.IsConnected && connectionMonitor is not { IsOffline: true })
                 await TickSectionAsync(section, retries, waitForTurn: true, expectedGeneration: version,
-                    pullWebsites: pullWebsites, forceWebsites: forceWebsites);
+                    pullWebsites: pullWebsites, forceWebsites: forceWebsites,
+                    expectedSchedule: section == SyncSections.Focus ? focusScheduleEpoch : websiteScheduleEpoch);
             else
                 SetConnectionFailure(!service.IsConnected ? "本地服务未连接，待同步数据已保留。" :
                     "服务器未就绪或无法连接，待同步数据已保留。", section);
@@ -328,86 +340,15 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
         }
     }
 
-    private void StartNotifications()
-    {
-        CloudAccountClient client;
-        FocusUploadIdentity account;
-        CancellationToken token;
-        lock (requestGate)
-        {
-            if (disposed || !automaticSync || accountClient is null || !accountBound || identity is not { } current ||
-                notificationLifetime is not null || connectionMonitor is { IsReachable: false }) return;
-            client = accountClient;
-            account = current;
-            notificationLifetime = CancellationTokenSource.CreateLinkedTokenSource(accountLifetime.Token);
-            token = notificationLifetime.Token;
-        }
-        _ = WatchNotificationsAsync(client, account, token);
-    }
-
-    private void StopNotifications()
-    {
-        CancellationTokenSource? previous;
-        lock (requestGate)
-        {
-            previous = notificationLifetime;
-            notificationLifetime = null;
-        }
-        previous?.Cancel();
-        previous?.Dispose();
-    }
-
-    private async Task WatchNotificationsAsync(CloudAccountClient client, FocusUploadIdentity account, CancellationToken token)
-    {
-        var backoff = new CloudRetryBackoff(TimeSpan.FromSeconds(5));
-        try
-        {
-            while (!token.IsCancellationRequested)
-            {
-                var unavailable = false;
-                try
-                {
-                    await client.WatchSyncNotificationsAsync(account, (ready, sections) =>
-                    {
-                        backoff.Reset();
-                        RequestSync(retry: ready, sections: sections);
-                    }, token);
-                }
-                catch (Exception error) when (IsExpected(error) || error is System.Net.WebSockets.WebSocketException)
-                {
-                    unavailable = CloudRetryBackoff.IsEndpointUnavailable(error);
-                    if (!token.IsCancellationRequested)
-                        System.Diagnostics.Trace.TraceInformation("Cloud sync notification connection ended ({0}).", error.GetType().Name);
-                }
-                token.ThrowIfCancellationRequested();
-                var retryNow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                notificationRetryNow = retryNow;
-                using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
-                try
-                {
-                    var pause = Task.Delay(backoff.ScheduleFailure(unavailable), waiting.Token);
-                    if (await Task.WhenAny(pause, retryNow.Task) == retryNow.Task) backoff.Reset();
-                    token.ThrowIfCancellationRequested();
-                }
-                finally
-                {
-                    waiting.Cancel();
-                    if (ReferenceEquals(notificationRetryNow, retryNow)) notificationRetryNow = null;
-                }
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-    }
-
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
         lock (requestGate) SignalScheduleChanged();
-        StopNotifications();
         accountLifetime.Cancel();
         accountLifetime.Dispose();
         cloud.IdentityChanged -= CloudIdentityChanged;
+        if (cloud is CloudAccountClient httpClient) httpClient.SyncRequestChanged -= SyncRequestChanged;
         service.PropertyChanged -= ServiceConnectionChanged;
         service.LocalSyncChangesCommitted -= LocalSyncChangesCommitted;
         if (connectionMonitor is not null)
@@ -479,8 +420,6 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
     private async Task RetrySyncAsync()
     {
         if (disposed) return;
-        notificationRetryNow?.TrySetResult();
-        StartNotifications();
         manualRetryInProgress = true;
         Changed();
         try { await SyncBothAsync(manual: true); }
@@ -527,12 +466,14 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
 
     private async Task TickSectionAsync(SyncSections section, SyncSections retries, bool waitForTurn,
         bool manual = false, int? expectedGeneration = null, CloudSyncVersions? versions = null,
-        bool pullWebsites = false, bool forceWebsites = false)
+        bool pullWebsites = false, bool forceWebsites = false, bool pendingOnly = false, int? expectedSchedule = null)
     {
         var syncFocus = section == SyncSections.Focus;
         var gate = syncFocus ? focusGate : websiteGate;
         if (disposed || !await gate.WaitAsync(waitForTurn ? Timeout.Infinite : 0)) return;
         if (disposed || expectedGeneration is not null && expectedGeneration != generation) { gate.Release(); return; }
+        if (expectedSchedule is not null && expectedSchedule != (syncFocus ? focusScheduleEpoch : websiteScheduleEpoch))
+        { gate.Release(); return; }
         var remaining = (syncFocus ? focusRetry : websiteRetry).Remaining;
         if (automaticSync && !manual && remaining > TimeSpan.Zero)
         {
@@ -542,13 +483,12 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
             return;
         }
         var initialFocusEdits = Volatile.Read(ref focusEdits);
-        var initialWebsiteEdits = Volatile.Read(ref websiteEdits);
         Interlocked.Or(ref activeSections, (int)section);
-        BeginPresentationAttempt(section);
-        Changed();
         var version = generation;
         var token = accountLifetime.Token;
         var contactedCloud = false;
+        var attempted = false;
+        var emptyWindowCheck = false;
         try
         {
             if (!service.IsConnected)
@@ -562,7 +502,6 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                 return;
             }
             if (version != generation) return;
-            StartNotifications();
             var account = accountClient is null ? await cloud.GetUploadIdentityAsync() : identity;
             var bound = accountClient is null
                 ? await service.FocusSyncRequestAsync<CloudSyncBindCommand,CloudSyncBinding>(FocusSyncIpc.Bind,new(account?.UserId,account?.ApiScope??""))
@@ -576,6 +515,13 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                 return;
             }
             binding=bound;service.UseCloudBinding(bound.BindingId);
+            if (pendingOnly && !await HasPendingLocalChangesAsync(section, bound, version, token))
+            { emptyWindowCheck = true; return; }
+            if (version != generation || token.IsCancellationRequested) return;
+            if (pendingOnly) CancelScheduledSection(section);
+            BeginPresentationAttempt(section);
+            attempted = true;
+            Changed();
             if (!syncFocus)
             {
                 var websiteResult = await SyncWebsiteChangesAsync(account, token, pullWebsites,
@@ -583,7 +529,8 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                 if (version != generation) return;
                 if (websiteResult.Rejection is { } rejection) throw new CloudApiException(rejection);
                 websiteStatus = "";
-                websiteServerConfirmed = websiteResult.Confirmed && Volatile.Read(ref websiteEdits) == initialWebsiteEdits;
+                websiteServerConfirmed = websiteResult.Confirmed && Volatile.Read(ref websiteEdits) == websiteResult.ObservedEdits;
+                if (pendingOnly && websiteServerConfirmed) CancelScheduledSection(section, websiteResult.ObservedEdits);
                 contactedCloud = websiteResult.Confirmed;
                 websiteDisplayError = null;
                 return;
@@ -594,7 +541,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                 if (version != generation) return;
             }
             if (retries.HasFlag(SyncSections.Focus))
-                await service.FocusSyncRequestAsync<CloudSyncRetryCommand,EmptyPayload>(FocusSyncIpc.Retry,new(bound.BindingId, manual),token);
+                await service.FocusSyncRequestAsync<CloudSyncRetryCommand,EmptyPayload>(FocusSyncIpc.Retry,new(bound.BindingId, manual && !pendingOnly),token);
             var hadFocusBatch = false;
             while (version == generation)
             {
@@ -610,7 +557,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                     IReadOnlyList<CloudSyncAck> results;
                     try {results=accountClient is not null
                         ? await accountClient.PushFocusRecordsAsync(account,batch.Items,token)
-                        : await cloud.PushFocusRecordsAsync(account,batch.Items);}
+                        : await TrackRequestAsync(SyncSections.Focus, () => cloud.PushFocusRecordsAsync(account,batch.Items));}
                     catch(Exception error) when (!token.IsCancellationRequested &&
                         error is HttpRequestException or OperationCanceledException or CloudApiException or System.IO.IOException)
                     {
@@ -662,7 +609,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                     CloudSyncChanges page;
                     try{page=accountClient is not null
                         ? await accountClient.PullFocusRecordsAsync(account,cursor.Cursor,token)
-                        : await download.PullFocusRecordsAsync(account,cursor.Cursor);}
+                        : await TrackRequestAsync(SyncSections.Focus, () => download.PullFocusRecordsAsync(account,cursor.Cursor));}
                     catch(CloudApiException error)when(error.Code=="invalid_sync_cursor"&&cursor.Cursor is not null&&!reset)
                     {
                         if(version!=generation)return;
@@ -721,7 +668,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
         }
         finally
         {
-            if(!disposed&&version==generation&&service.IsConnected && syncFocus)
+            if(!disposed&&version==generation&&service.IsConnected && syncFocus && attempted)
                 try { await service.RefreshStateAsync(token); }
                 catch (Exception error) when (IsExpected(error))
                 {
@@ -733,7 +680,7 @@ public sealed partial class FocusUploadCoordinator : INotifyPropertyChanged, IDi
                     }
                 }
             Interlocked.And(ref activeSections, ~(int)section);
-            if (version == generation)
+            if (version == generation && !emptyWindowCheck)
             {
                 CompletePresentationAttempt(contactedCloud);
                 ScheduleFailureRetry(section);

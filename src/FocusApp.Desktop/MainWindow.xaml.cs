@@ -772,15 +772,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void MembershipCenterScrim_MouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (ReferenceEquals(e.OriginalSource, sender) &&
-            DataContext is ViewModels.MainWindowViewModel viewModel)
-        {
-            viewModel.MembershipCenter.CloseCommand.Execute(null);
-        }
-    }
-
     private void ExportRecordsScrim_MouseDown(object sender, MouseButtonEventArgs e)
     {
         if (ReferenceEquals(e.OriginalSource, sender) &&

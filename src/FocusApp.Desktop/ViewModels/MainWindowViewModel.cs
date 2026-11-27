@@ -15,6 +15,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private NavigationItemViewModel _currentNavigationItem;
     private bool _isLoggedIn;
     private bool _isLoggingOut;
+    private bool _pendingLocalSessionEnd;
+    private bool _preparingSessionEnd;
+    private bool _finishingSessionEnd;
+    private ICloudSessionEvents? _sessionEvents;
     private bool _isAccountPanelOpen;
     private string _currentAccount = string.Empty;
     private MembershipType _membershipType = MembershipType.Normal;
@@ -103,7 +107,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         SettingsPage.FocusFeatureChanged += SettingsPage_FocusFeatureChanged;
         SettingsPage.BrowserExtensionRequested += (_, _) => BrowserExtensionModal.OpenFromSettings();
         SettingsPage.AboutAppRequested += (_, _) => AboutAppModal.Open();
-        SettingsPage.MembershipRequested += (_, _) => OpenVip();
+        SettingsPage.MembershipRequested += (_, _) => OpenMembershipUpgrade();
         HomePage.SetManualFocusStartPrompt(BrowserExtensionModal.OpenForFocus);
         HomePage.FocusSession.PropertyChanged += (_, args) =>
         {
@@ -138,11 +142,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         StatisticsPage.RequestAccountAccess = RequestAccountAccess;
         BlockingPage.RequestAccountAccess = RequestAccountAccess;
         BlockingPage.RequestMembership = OpenMembershipUpgrade;
-        MembershipCenter.RenewalRequested += (_, _) =>
-        {
-            VipModal.SelectPlanCommand.Execute(MembershipCenter.IsMonthly ? VipModalViewModel.MonthlyPlan : VipModalViewModel.YearlyPlan);
-            OpenMembershipUpgrade();
-        };
         BlockingPage.WebsiteSaveFailed += message =>
             SettingsPage.ShowRuleCreationFailureToast("网站添加或编辑失败", message);
         HomePage.RequestAccountAccess = RequestAccountAccess;
@@ -151,7 +150,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         StateCoordinator = new FocusStateCoordinator(HomePage, SettingsPage, BlockingPage, StatisticsPage);
         SettingsPage.SetUserAccess(IsLoggedIn, IsVipMember);
         HomePage.SetUserAccess(IsLoggedIn, IsVipMember);
-        HomePage.FocusSession.TaskDrawer.MembershipRequested += (_, _) => OpenVip();
+        HomePage.FocusSession.TaskDrawer.MembershipRequested += (_, _) => OpenMembershipUpgrade();
         // Automatic rule evaluation is maintenance work; keep it below
         // input and rendering so it cannot steal time from the first frame.
         _automaticBlockingTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -178,12 +177,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             {
                 MembershipType = status.IsActive ? status.Kind == "lifetime" ? MembershipType.Lifetime : MembershipType.Annual : MembershipType.Normal;
                 StatisticsPage.SetUserAccess(IsLoggedIn, IsVipMember, Membership?.HasResolvedStatus ?? false);
-                MembershipCenter.ApplyStatus(status);
-                if (!status.IsActive) MembershipCenter.CloseCommand.Execute(null);
                 OnPropertyChanged(nameof(AccountMembershipStatus));
                 OnPropertyChanged(nameof(AccountMembershipDetails));
                 OnPropertyChanged(nameof(AccountMembershipDescription));
-                OnPropertyChanged(nameof(CanVerifyAccountMembership));
             };
         }
         if (accounts is ICloudConnectionProbe probe)
@@ -191,24 +187,28 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             _cloudConnectionMonitor = new CloudConnectionMonitor(probe);
             _cloudConnectionMonitor.PropertyChanged += CloudConnection_PropertyChanged;
         }
-        if (accountClient is null && ServiceConnection is { UsesAccountIsolation: true })
+        if (accounts is CloudAccountClient && ServiceConnection is { UsesAccountIsolation: true })
         {
             RecordRecovery=new LocalFocusRecordRecovery(ServiceConnection,completionStatus:HomePage.FocusSession.CompletionRecordStatus);
             if(accounts is IFocusUploadClient uploader)FocusUploads=new FocusUploadCoordinator(ServiceConnection,uploader,localRecovery:RecordRecovery,
                 completionStatus:HomePage.FocusSession.CompletionRecordStatus, connectionMonitor:_cloudConnectionMonitor);
         }
         AccountSyncModal = new AccountSyncModalViewModel(FocusUploads);
+        _sessionEvents = accounts as ICloudSessionEvents;
+        if (_sessionEvents is not null) _sessionEvents.SessionEnding += PrepareCloudSessionEndAsync;
         AuthModal = new AuthModalViewModel(accounts);
+        AuthModal.BeforeLoginAsync = PrepareCloudLoginAsync;
+        if (accounts is CloudAccountClient guardedLogin) guardedLogin.BeforeLoginAsync = PrepareCloudLoginAsync;
         AuthModal.LoginSucceeded += AuthModal_LoginSucceeded;
         AuthModal.SessionCleared += (_, _) =>
         {
-            FocusUploads?.ConfirmAccount();
+            if (!_pendingLocalSessionEnd) FocusUploads?.CompleteSessionEnd();
             ClearAccountSession();
         };
         // Only the real application owns cloud session maintenance.
         if (accountClient is null && System.Windows.Application.Current is not null)
         {
-            _accountCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(30) };
+            _accountCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(24) };
             _accountCheckTimer.Tick += async (_, _) => await CheckAccountSessionAsync();
         }
         _currentNavigationItem = PrimaryNavigationItems[0];
@@ -235,8 +235,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _ => ""
     };
     public string AccountMembershipDescription => Membership?.Status.Error ?? AccountMembershipDetails;
-    public bool CanVerifyAccountMembership => IsLoggedIn && Membership is not null &&
-        AccountMembershipStatus == MembershipVerification.Pending;
     public void StartCloudConnectionMonitoring()
     {
         if (_accountCheckTimer is { IsEnabled: false } && System.Windows.Application.Current is { } application)
@@ -280,6 +278,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             if (System.Windows.Application.Current is { } application)
                 application.Activated -= AccountApplication_Activated;
         }
+        if (_sessionEvents is not null) _sessionEvents.SessionEnding -= PrepareCloudSessionEndAsync;
+        if (_sessionEvents is CloudAccountClient cloud) cloud.BeforeLoginAsync = null;
         FocusUploads?.Dispose();
         Membership?.Dispose();
         if (_cloudConnectionMonitor is null) return;
@@ -363,7 +363,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public BrowserExtensionModalViewModel BrowserExtensionModal { get; }
     public AboutAppModalViewModel AboutAppModal { get; } = new();
 
-    public MembershipCenterViewModel MembershipCenter { get; } = new();
 
 
     public bool IsCompletionReminderVisible
@@ -542,7 +541,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
             _isLoggedIn = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(CanVerifyAccountMembership));
             StatisticsPage.SetUserAccess(IsLoggedIn, IsVipMember, Membership?.HasResolvedStatus ?? true);
             SettingsPage.SetUserAccess(IsLoggedIn, IsVipMember);
             HomePage.SetUserAccess(IsLoggedIn, IsVipMember);
@@ -638,20 +636,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private void OpenVip()
     {
-        if (CanVerifyAccountMembership)
-        {
-            _ = Membership!.RefreshAsync();
-            return;
-        }
         IsAccountPanelOpen = false;
-        if (IsVipMember)
-        {
-            MembershipCenter.Open(MembershipType);
-        }
-        else
-        {
-            OpenMembershipUpgrade();
-        }
+        if (!AccountWebsiteLinks.OpenMembership())
+            SettingsPage.ShowRuleCreationFailureToast("无法打开会员官网", "请检查会员页面地址配置及默认浏览器。");
     }
 
     private void OpenMembershipUpgrade()
@@ -676,7 +663,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         IsAccountPanelOpen = false;
         AccountSyncModal.CloseCommand.Execute(null);
         VipModal.CloseCommand.Execute(null);
-        MembershipCenter.CloseCommand.Execute(null);
         _currentAccount = string.Empty;
         MembershipType = MembershipType.Normal;
         OnPropertyChanged(nameof(CurrentUserEmail));
@@ -690,6 +676,64 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         if (IsLoggedIn) return ServiceConnection.IsAccountReady;
         OpenAuth();
         return false;
+    }
+
+    private bool HasUnfinishedForcedFocus =>
+        HomePage.FocusSession is { IsForcedModeActive: true, IsActive: true, IsCompleted: false } ||
+        HomePage.InterruptedFocus?.IsForcedMode == true;
+
+    private Task<bool> PrepareCloudLoginAsync()
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        return dispatcher is not null && !dispatcher.CheckAccess()
+            ? dispatcher.InvokeAsync(PrepareAsync).Task.Unwrap() : PrepareAsync();
+
+        async Task<bool> PrepareAsync()
+        {
+            if (_pendingLocalSessionEnd) await FinishDeferredSessionEndAsync();
+            return !_pendingLocalSessionEnd;
+        }
+    }
+
+    private Task PrepareCloudSessionEndAsync()
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        return dispatcher is not null && !dispatcher.CheckAccess()
+            ? dispatcher.InvokeAsync(PrepareLocalAsync).Task.Unwrap() : PrepareLocalAsync();
+
+        async Task PrepareLocalAsync()
+        {
+            _preparingSessionEnd = true;
+            _pendingLocalSessionEnd = true;
+            FocusUploads?.SuspendForSessionEnd();
+            try
+            {
+                await SaveFocusBeforeLogoutAsync();
+                _pendingLocalSessionEnd = HasUnfinishedForcedFocus;
+            }
+            catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or InvalidOperationException or
+                System.IO.IOException or UnauthorizedAccessException or OperationCanceledException or System.Security.Cryptography.CryptographicException)
+            { HomePage.FocusStartError = "登录已失效，本地专注仍保留，请恢复本地服务后重新登录。"; }
+            finally { _preparingSessionEnd = false; }
+        }
+    }
+
+    private async Task FinishDeferredSessionEndAsync()
+    {
+        if (!_pendingLocalSessionEnd || _preparingSessionEnd || _finishingSessionEnd || HasUnfinishedForcedFocus) return;
+        _finishingSessionEnd = true;
+        try
+        {
+            // Let the completed-focus event finish before changing its scope.
+            await Task.Yield();
+            await SaveFocusBeforeLogoutAsync();
+            _pendingLocalSessionEnd = false;
+            FocusUploads?.CompleteSessionEnd();
+        }
+        catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or InvalidOperationException or
+            System.IO.IOException or UnauthorizedAccessException or OperationCanceledException or System.Security.Cryptography.CryptographicException)
+        { HomePage.FocusStartError = "本地记录尚未保存完成，请恢复本地服务后重新登录。"; }
+        finally { _finishingSessionEnd = false; }
     }
 
     private async Task SaveFocusBeforeLogoutAsync()
@@ -1306,7 +1350,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async void FocusSession_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         var focus = HomePage.FocusSession;
-        if (ServiceConnection is null || focus.IsForcedModeActive) return;
+        if (_pendingLocalSessionEnd && !_preparingSessionEnd && (!focus.IsActive || focus.IsCompleted) && !HasUnfinishedForcedFocus)
+            await FinishDeferredSessionEndAsync();
+        if (ServiceConnection is null || focus.IsForcedModeActive || _pendingLocalSessionEnd) return;
 
         if ((e.PropertyName == nameof(FocusSessionViewModel.Stage) && focus.IsFocusing) ||
             (e.PropertyName == nameof(FocusSessionViewModel.IsEndConfirmationOpen) && focus.IsEndConfirmationOpen))

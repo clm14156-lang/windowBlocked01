@@ -620,25 +620,6 @@
                 </Border>
             </Grid>
 
-            <Grid Grid.ColumnSpan="2" Panel.ZIndex="152">
-                <Grid.Style>
-                    <Style TargetType="{x:Type Grid}">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding MembershipCenter.IsOpen}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Grid.Style>
-                <Border Background="{DynamicResource ModalScrim}"
-                        MouseDown="MembershipCenterScrim_MouseDown">
-                    <views:MembershipCenterModal HorizontalAlignment="Center"
-                                                 VerticalAlignment="Center"
-                                                 DataContext="{Binding MembershipCenter}" />
-                </Border>
-            </Grid>
-
             <Grid Grid.ColumnSpan="2" Panel.ZIndex="153">
                 <Grid.Style>
                     <Style TargetType="{x:Type Grid}">

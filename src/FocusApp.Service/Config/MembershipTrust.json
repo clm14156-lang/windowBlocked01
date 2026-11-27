@@ -23,6 +23,14 @@
       "apiScope": "bb743b03e34e31fb1e67b54d718ec6f00cee3c20868034173e9acadb9794c7b6",
       "algorithm": "RS256",
       "subjectPublicKeyInfo": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0Sx4o6IHl7J5TmT3djMgdCEK9f+D2Z7sT7sD0/Muqw7NNQRzrAqMfez1gkMTwHpnYKt8FNQuXEA2H95CLdkCQK/pBkoMN0X9F9sdC57hRFAC8hoMDm2L4MCSsDQsuuWwlzbzmZ97WiyKDUazLESmjFCh/mDDupwqv0Ri6DOOdUs3ZCnXKYbkWMmzCqDYVl8NHZhq8qOU+AqJ0gsJ7B7ylwysrzImLP0cjtrnwd05uYQDYhbyNe7oCLiGXSPJzPrrd91rZ0vxpgLLi9hwho0auylkal/jhzR9OpBGgwAkmxXV+Ljp6evHDRiZKyMw2QwsvX83r70icr3Uh6U72cVu4mnVyL8TbJ9lNfcDJkQbHEi4nokcdp3xreiBgtVt2NLCz4TH8T8A/2Kvo0fqwqCpITOyTMh8Zcu8XYg/1zf6cWfIxBr1LWtTjLiQ0CGvFdoI8UyC9zq2y1KxotD7jV2GTnJUWqx2N1mmLqcsIbfM3hoOD7slQlnI1gLjmISFWn2FAgMBAAE="
+    },
+    {
+      "keyId": "add61da38f6b971694bc85416532121216d7d16129e7aa3fbd656d1d756e94b9",
+      "apiScope": "50d812e2c796dcb4984e5c6dbdaa1284908f0f9b5d26602ff37be69be5b7ff57",
+      "algorithm": "RS256",
+      "subjectPublicKeyInfo": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoe9yBNRxCJvQxMw9sgEjcvarc3MQtQbxPIkC4bv5SGED2dI9ril7Hd0C5LHJHpJL9E6W4716DxBBXkNoCC9Pp3U53Y/xImkVh64/+VU4svKtzCTC90JzNaejcN4J8pghxjDs/IrTolH5ogXEwnqXnP705H80LvqDt3fjXqChe9MnOAPkD6tbLQgoT1xTVDfvEBvfPElLvMN/ADCuRysf9lVqBaHwDiWPjcTeOcg14EoPjjVlLM99uuJHmFPs4dUUizm5J6uY6QzECkjReu3MaSnpJdcRNnSXECKafrwyYPEY30dZ3A+fVGPXqKX7FGktApx7qCdfV8V2IOhCQA9FQQ/eHnQjJJYjdnmrce4EK0SA+ad4BazBx6hhY0fyeVgr1Ym3TpjTbxFXkssmxls6ouwirt5ohVGx5NRlClnB44xa2MAVpU/Eoa2jLLEIR2fvAPRlh0bxwgmFxUQDEBnk/4e2UFZOMdyrjJwzFYxj6StM22PsYVD5gNDhd/lWwyWtAgMBAAE="
     }
-  ]
+  ],
+  "apiBaseUrl": "http://127.0.0.1:5080/",
+  "requiredKeyId": "add61da38f6b971694bc85416532121216d7d16129e7aa3fbd656d1d756e94b9"
 }

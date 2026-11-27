@@ -8,6 +8,8 @@
 
 固定输出目录为 `.codex-build\installer\dist`。脚本会重新发布 Desktop、Agent 和 Service，校验同名文件，打包 Windows x64 自包含安装程序。省略 `-InnoCompiler` 时会查找项目临时工具目录和系统常用安装位置。
 
+正式构建还须显式传入 `-MembershipUrl https://实际官网域名/membership/`。账号菜单的会员中心直接打开该页面，功能页的会员购买入口也复用该地址。打包器将地址写入安装清单中的 `FocusTime.MembershipUrl.txt`，要求 HTTPS，不接受凭据、查询参数或片段；缺少地址时停止正式发布。开发环境可设置 `FOCUSTIME_MEMBERSHIP_URL`，正式版忽略环境覆盖。
+
 正式构建从干净的 Git 检出运行，同时传入 `-ApiBaseUrl`、`-InnoCompilerSha256`、Windows SDK `signtool.exe` 的 `-SignToolPath`、代码签名证书的 `-SigningCertificateThumbprint` 及证书服务商的 RFC 3161 HTTPS `-TimestampUrl`。`-InnoCompilerSha256` 应取自发布团队已审批的 Inno 工具基线。默认从当前用户的 Personal 证书存储读取证书。机器证书使用 `-LocalMachineCertificate`。签名流程覆盖本项目的程序、程序集和维护脚本，Inno 在编译时签署安装包及卸载器。脚本验证签名、指定发布者和时间戳后才写入分发目录。在干净机器安装正式候选包后，用 `signtool verify /pa /v /tw` 验证实际生成的卸载器。未签名测试包文件名以 `-unsigned-test.exe` 结尾。
 
 安装包的最低系统版本为 Windows 10 1607 x64。自包含发布携带固定补丁版本的 .NET 10 Desktop Runtime。对外支持范围需要同时满足微软的运行时支持矩阵及产品实机验收。
@@ -45,6 +47,16 @@ Windows 服务、卸载程序和维护工具安装到系统 `Program Files` 下�
 - 使用普通用户运行已安装客户端，验证客户端与 SCM 服务互相识别，并检查普通模式和强制模式的托盘退出行为。
 
 在 Windows 开发机用 `dotnet test tests/FocusApp.Tests/FocusApp.Tests.csproj --filter FullyQualifiedName~ReleaseSecurityTests` 验证 IPC 角色、正式 API 地址和 SQLite 版本。维护文件和数据目录 ACL 的隔离测试位于 `installer/tests`。
+
+## 会员信任发布与升级
+
+打包脚本使用 PowerShell 7.2 或更高版本。`-MembershipTrustFile` 指向经可信管理渠道确认的公开公钥配置，格式同 `src/FocusApp.Service/Config/MembershipTrust.json`。正式包必须为 `-ApiBaseUrl` 提供对应映射。脚本对照目标 API 当前公钥，未知公钥、作用域缺失、网络失败均停止发布，不从网络自动安装公钥。选定的 API 和公钥编译进 Service；打包后运行实际 EXE 验证嵌入资源，阻止旧发布产物混入。`FocusTime.BuildInfo.json` 记录 API、公钥 ID 和信任配置摘要。
+
+仅内部未签名测试包可显式使用 `-SkipMembershipServerCheck`；该配置仍需有效 RSA 公钥、准确作用域和 `requiredKeyId`。正式包禁止跳过在线对照。默认开发 API 是 `http://127.0.0.1:5080/`，不代表正式发布地址。
+
+干净机器直接使用包内信任。旧管理员覆盖文件继续完整生效，安装前发现缺少本次公钥时提示管理员；只有明确同意才备份并新增该映射。无人值守部署须显式传入 `/UPDATEMEMBERSHIPTRUST=1`。未批准、配置损坏或 ACL 不安全时停止安装，不静默放开授权。安装失败回滚信任迁移，备份保存在 `%ProgramData%\FocusTime.ServerTrust\entitlement-trust.backup-*.json`。
+
+发布前运行 `installer/tests/Test-MembershipReleaseTrust.ps1`、`installer/tests/Test-MembershipInstallerRollback.ps1`，以及 `dotnet test installer/tests/FocusApp.Membership.Tests.csproj -p:RestoreLockedMode=true`。ACL 测试需要管理员身份，夹具只修改隔离临时目录。另用真实安装包验收干净机器和旧覆盖配置升级。服务器私钥必须跨重新部署保留；公钥轮换要先审核、更新发布配置，不能只修改 API 地址。详见 `Docs/MembershipLogin.md`。
 
 ## 数据目录准备、迁移和恢复
 

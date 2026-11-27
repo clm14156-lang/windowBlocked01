@@ -12,7 +12,8 @@ param(
     [string]$ServiceScript,
     [string]$PayloadManifest,
     [long]$TemporaryBytes,
-    [switch]$UserDeployment
+    [switch]$UserDeployment,
+    [switch]$UpdateMembershipTrust
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +32,29 @@ $serviceBackup = Join-Path $TransactionDirectory 'service'
 $stagedService = Join-Path $TransactionDirectory 'service-staging'
 $stagedClient = Join-Path $TransactionDirectory 'client-staging'
 $dataProgress = Join-Path $TransactionDirectory 'data-maintenance.stage'
+
+function Invoke-StagedMembershipTrust([string]$TrustAction, [switch]$AllowConflict) {
+    $executable = Join-Path $stagedService 'FocusApp.Service.exe'
+    $arguments = '--membership-trust ' + $TrustAction
+    if ($TrustAction -in 'update','rollback') { $arguments += ' "' + $TransactionDirectory + '"' }
+    $start = [Diagnostics.ProcessStartInfo]::new($executable, $arguments)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $helper = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $helper.StandardOutput.ReadToEndAsync()
+        $stderr = $helper.StandardError.ReadToEndAsync()
+        if (!$helper.WaitForExit(15000)) { throw 'FOCUSTIME_MEMBERSHIP_TRUST_ERROR: Maintenance timed out.' }
+        $output = ($stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()).Trim()
+        if ($output) { [Console]::WriteLine($output) }
+        if ($helper.ExitCode -eq 41 -and $AllowConflict) { return }
+        if ($helper.ExitCode -ne 0) { throw $output }
+    } finally { $helper.Dispose() }
+}
 
 function Invoke-StagedDataPreflight {
     $executable = Join-Path $stagedService 'FocusApp.Service.exe'
@@ -531,6 +555,9 @@ try {
             if ($service -and !$upgrade -and !$recovering) { throw "FOCUSTIME_FOREIGN_SERVICE: $($service.PathName)" }
 
             New-Item -ItemType Directory -Path $TransactionDirectory -Force | Out-Null
+            if (!(Assert-FocusAppPlainDirectory $TransactionDirectory)) { throw 'Missing installer transaction directory.' }
+            # Trust rollback journals must not be replaceable by the original non-elevated user.
+            Set-Acl -LiteralPath $TransactionDirectory -AclObject (Get-FocusAppProtectedDirectorySecurity)
             $previousFiles = @()
             $previousServiceFiles = @()
             if ($upgrade) {
@@ -569,6 +596,7 @@ try {
                 PreviousServicePath = if ($service) { $service.PathName } else { $null }
                 PreviousServiceAccount = if ($service) { $service.StartName } else { $null }
                 DataMaintenanceStarted = $false
+                TrustUpdateApproved = $false
                 PreviousFiles = $previousFiles
                 PreviousServiceFiles = $previousServiceFiles
                 LegacyUninstaller = $legacyUninstaller
@@ -610,6 +638,9 @@ try {
                 Assert-FocusAppInstallDirectory $installRoot -Client
             }
             Assert-FocusAppInstallDirectory $serviceRoot
+            # Detect conflicts before stopping the previous service or changing any trust.
+            Invoke-StagedMembershipTrust 'check' -AllowConflict:$UpdateMembershipTrust
+            $state.TrustUpdateApproved = [bool]$UpdateMembershipTrust
             Invoke-StagedDataPreflight
             Assert-ClientsClosed
             $state.MaintenanceStarted = $true
@@ -629,6 +660,8 @@ try {
                         Add-Content -LiteralPath (Join-Path $stagedService $manifestName) -Encoding UTF8
                 }
                 Copy-InstallTree $stagedService $serviceRoot
+                if ($state.TrustUpdateApproved) { Invoke-StagedMembershipTrust 'update' }
+                else { Invoke-StagedMembershipTrust 'check' }
                 [Console]::WriteLine('FOCUSTIME_SERVICE_REGISTER')
                 $state.DataMaintenanceStarted = $true
                 $state | Export-Clixml -LiteralPath $journal
@@ -661,6 +694,11 @@ try {
             }
         }
         'Rollback' {
+            $trustRollbackFailure = $null
+            if ([IO.File]::Exists((Join-Path $TransactionDirectory 'membership-trust-state.json'))) {
+                try { Invoke-StagedMembershipTrust 'rollback' }
+                catch { $trustRollbackFailure = $_.Exception.Message }
+            }
             if ($state.MaintenanceStarted) { Stop-AndRestoreService $state }
             $stagedManifest = Join-Path $stagedService $manifestName
             if ($state.MaintenanceStarted -and [IO.File]::Exists($stagedManifest)) {
@@ -719,6 +757,7 @@ try {
                     if ($state.WasRunning) { Start-Service -Name $serviceName }
                 }
             }
+            if ($trustRollbackFailure) { throw $trustRollbackFailure }
         }
         'Uninstall' {
             $files = @(Get-UninstallServiceFiles)

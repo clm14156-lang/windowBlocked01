@@ -83,9 +83,6 @@
     <Resource Include="Assets\Images\Illustrations\chrom01.png" />
     <Resource Include="Assets\Images\Illustrations\chrom_edge.png" />
     <Resource Include="Assets\Images\Illustrations\UserAvatar.png" />
-    <Resource Include="Assets\Images\Illustrations\MemberCenter_Background.png" />
-    <Resource Include="Assets\Images\Illustrations\MemberCenter_Crown.png" />
-    <Resource Include="Assets\Images\Illustrations\MenberCenter_check.png" />
     <Resource Include="Assets\Images\Illustrations\foucusOntheEnd_ribbon.png" />
     <Resource Include="Assets\Images\Illustrations\mubiao_wurenwu.png" />
     <Resource Include="Assets\Images\Illustrations\mubiao_empty.png" />

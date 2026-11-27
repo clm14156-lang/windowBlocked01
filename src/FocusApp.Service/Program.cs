@@ -11,6 +11,11 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         var installed = WindowsServiceHelpers.IsWindowsService();
+        if (!installed && args is ["--membership-trust", .. var trustArguments])
+        {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            return MembershipTrustDeployment.Run(trustArguments);
+        }
         if (!installed && args is [ServiceDataMigration.Command, var maintenanceAction])
             return ServiceDataMigration.Run(maintenanceAction);
         if (!installed && args is [UserClientDeployment.Command, .. var userDeployment])

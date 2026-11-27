@@ -21,7 +21,7 @@ public sealed partial class FocusUploadCoordinator
     private DateTimeOffset? lastSuccessfulSync;
     private DateTimeOffset? lastSyncAttempt;
 
-    public CloudSyncPresentation Presentation => CreatePresentation(busy || manualRetryInProgress, manualRetryInProgress);
+    public CloudSyncPresentation Presentation => CreatePresentation(NetworkSections != SyncSections.None, manualRetryInProgress);
 
     private CloudSyncPresentation CreatePresentation(bool syncing, bool retrying)
     {
@@ -36,22 +36,25 @@ public sealed partial class FocusUploadCoordinator
                 (cloud is not IFocusDownloadClient || !snapshot.HasMoreChanges)
                 ? SyncDisplayState.Synced : SyncDisplayState.Waiting;
         var websites = websiteDisplayError is not null ? SyncDisplayState.Failed
-            : identity is not null && websiteServerConfirmed ? SyncDisplayState.Synced : SyncDisplayState.Waiting;
+            : identity is not null && websiteServerConfirmed && !websitePending ? SyncDisplayState.Synced : SyncDisplayState.Waiting;
         var pending = snapshot is null ? "待同步记录数尚未读取" : $"待同步记录：{snapshot.Pending + snapshot.Blocked} 条";
         var error = recordError is not null && websiteDisplayError is not null && recordError != websiteDisplayError
             ? $"{recordError}\n{websiteDisplayError}" : recordError ?? websiteDisplayError;
         var description = syncing ? "正在核对云端版本并同步本地更改…" : error ??
             (records == SyncDisplayState.Synced && websites == SyncDisplayState.Synced ? "专注记录与网站配置均已得到云端确认。"
-            : identity is null ? "登录后可同步账号数据。" : "正在核对云端数据版本。");
-        var active = ActiveSections;
-        return CloudSyncPresentation.Create(active.HasFlag(SyncSections.Focus) ? SyncDisplayState.Waiting : records,
-            active.HasFlag(SyncSections.Websites) ? SyncDisplayState.Waiting : websites, description, pending,
-            lastSuccessfulSync, lastSyncAttempt, syncing, retrying);
+            : identity is null ? "登录后可同步账号数据。" : websitePending
+                ? "更改已保存到本机，等待合并上传；打开此窗口会立即上传待同步数据。"
+                : "等待云端同步确认。");
+        var active = NetworkSections;
+        return CloudSyncPresentation.Create(active.HasFlag(SyncSections.Focus) ? SyncDisplayState.Syncing : records,
+            active.HasFlag(SyncSections.Websites) ? SyncDisplayState.Syncing : websites, description, pending,
+            lastSuccessfulSync, lastSyncAttempt, busy || manualRetryInProgress, retrying);
     }
 
     private void ResetPresentation()
     {
         recordServerConfirmed = websiteServerConfirmed = false;
+        websitePending = false;
         Interlocked.Exchange(ref retrySections, 0);
         focusRetry.Reset();
         websiteRetry.Reset();

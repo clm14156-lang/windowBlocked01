@@ -15,7 +15,7 @@ public sealed class MainWindowViewModelTests
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var settings = new SettingsPageViewModel([], []);
         var blocking = new BlockingPageViewModel([], [], "Websites {0}", "Applications {0}");
-        _ = new MainWindowViewModel([home], account, homePage, settings, blocking);
+        _ = CreateMainWindow([home], account, homePage, settings, blocking);
         blocking.WebsiteModal.Open();
         blocking.WebsiteModal.WebsiteAddress = "abc";
 
@@ -33,7 +33,7 @@ public sealed class MainWindowViewModelTests
     [InlineData("123", "123")]
     [InlineData("456", "456")]
     [InlineData("789", "789")]
-    public void ForcedMode_StartsForGuestsAndAllMemberships(string? loginAccount, string? password)
+    public async Task ForcedMode_StartsOnlyForAnActiveMembership(string? loginAccount, string? password)
     {
         var duration = new HomeDurationOptionViewModel("25 minutes", string.Empty, true, 25);
         var homePage = new HomePageViewModel([duration]);
@@ -41,17 +41,26 @@ public sealed class MainWindowViewModelTests
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var forcedMode = new SettingsToggleItemViewModel("ForcedMode", "Forced", "Description", "Icon", false);
         var settings = new SettingsPageViewModel([forcedMode], []);
-        var viewModel = new MainWindowViewModel([home], account, homePage, settings);
+        var viewModel = CreateMainWindow([home], account, homePage, settings,
+            browserExtensionModal: new BrowserExtensionModalViewModel(new StubChromeExtensionService(), new StubChromeExtensionService()));
 
         if (loginAccount is not null)
         {
             viewModel.AuthModal.LoginAccount = loginAccount;
             viewModel.AuthModal.LoginPassword = password!;
-            viewModel.AuthModal.LoginCommand.Execute(null);
+            await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         }
         forcedMode.IsEnabled = true;
+        if (loginAccount is null or "123")
+        {
+            Assert.False(homePage.IsForcedModeRequested);
+            Assert.False(viewModel.SettingsPage.CanUseForcedMode);
+            return;
+        }
         Assert.True(homePage.IsForcedModeRequested);
         homePage.StartFocusCommand.Execute(null);
+        Assert.True(viewModel.BrowserExtensionModal.IsOpen);
+        viewModel.BrowserExtensionModal.SkipCommand.Execute(null);
 
         Assert.Equal(FocusApp.Core.FocusStartModeDecision.Forced, homePage.LastFocusStartDecision);
         Assert.True(homePage.FocusSession.IsForcedModeActive);
@@ -74,7 +83,7 @@ public sealed class MainWindowViewModelTests
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var statistics = new NavigationItemViewModel(NavigationPage.Statistics, "Statistics", "S");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
-        var viewModel = new MainWindowViewModel([home, statistics], account, homePage,
+        var viewModel = CreateMainWindow([home, statistics], account, homePage,
             statisticsPage: new StatisticsOverviewViewModel(false, localNowProvider: () => now));
         var recordCount = viewModel.StatisticsPage.FocusSessionRecords.Count;
 
@@ -109,7 +118,7 @@ public sealed class MainWindowViewModelTests
             [new HomeDurationOptionViewModel("25 minutes", string.Empty, true, 25)]);
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
 
         viewModel.ShowCompletionReminderTest();
 
@@ -127,7 +136,7 @@ public sealed class MainWindowViewModelTests
             focusSession: session);
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         session.Start(30);
         session.AdvancePreparationBy(TimeSpan.FromSeconds(5));
         for (var index = 0; index < 12 * 60; index++) session.AdvanceOneSecond();
@@ -150,7 +159,7 @@ public sealed class MainWindowViewModelTests
             focusSession: session);
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         var recordCount = viewModel.StatisticsPage.FocusSessionRecords.Count;
         var target = new FocusTargetViewModel("学习", ["任务一", "任务二"]);
         session.Start(1, target);
@@ -175,7 +184,7 @@ public sealed class MainWindowViewModelTests
             focusSession: session);
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         session.Start(30);
         session.AdvancePreparationBy(TimeSpan.FromSeconds(5));
         session.AdvanceOneSecond();
@@ -196,7 +205,7 @@ public sealed class MainWindowViewModelTests
         var settings = new NavigationItemViewModel(NavigationPage.Settings, "Settings", "S");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home, settings], account, homePage);
+        var viewModel = CreateMainWindow([home, settings], account, homePage);
 
         viewModel.NavigateCommand.Execute(settings);
 
@@ -217,7 +226,7 @@ public sealed class MainWindowViewModelTests
         var statistics = new NavigationItemViewModel(NavigationPage.Statistics, "Statistics", "S");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var statisticsPage = new StatisticsOverviewViewModel(useSampleData: false, deferInitialization: true);
-        var viewModel = new MainWindowViewModel(
+        var viewModel = CreateMainWindow(
             [home, statistics], account, homePage, statisticsPage: statisticsPage);
         targetModal.Open();
 
@@ -246,7 +255,7 @@ public sealed class MainWindowViewModelTests
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel(
             [new HomeDurationOptionViewModel("25 minutes", string.Empty, true, 25)]);
-        var viewModel = new MainWindowViewModel(
+        var viewModel = CreateMainWindow(
             [homeNavigation, blockingNavigation], account, homePage);
 
         homePage.OpenBlockedContentCommand.Execute(null);
@@ -275,7 +284,7 @@ public sealed class MainWindowViewModelTests
             Enum.GetNames<DayOfWeek>(), 540, 600);
         settingsPage.AutomaticRules.Add(laterRule);
         settingsPage.AutomaticRules.Add(nextRule);
-        var viewModel = new MainWindowViewModel(
+        var viewModel = CreateMainWindow(
             [homeNavigation, settingsNavigation], account, homePage, settingsPage);
         homePage.UpdateAutomaticRules(
             settingsPage.AutomaticRules,
@@ -568,17 +577,17 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void SuccessfulLogin_UpdatesAccountStateAndOpensAccountPanelInsteadOfModal()
+    public async Task SuccessfulLogin_UpdatesAccountStateAndOpensAccountPanelInsteadOfModal()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "123";
         viewModel.AuthModal.LoginPassword = "123";
 
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
 
         Assert.True(viewModel.IsLoggedIn);
         Assert.False(viewModel.AuthModal.IsOpen);
@@ -591,16 +600,16 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void Logout_ClosesAccountPanelAndRestoresGuestLoginFlow()
+    public async Task Logout_ClosesAccountPanelAndRestoresGuestLoginFlow()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "123";
         viewModel.AuthModal.LoginPassword = "123";
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
 
         viewModel.LogoutCommand.Execute(null);
@@ -614,50 +623,50 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void OpenVip_ClosesAccountPanelAndOpensSingleVipModal()
+    public async Task OpenVip_ClosesAccountPanelWithoutOpeningAnIntermediateModal()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "123";
         viewModel.AuthModal.LoginPassword = "123";
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
 
         viewModel.OpenVipCommand.Execute(null);
         viewModel.OpenVipCommand.Execute(null);
 
         Assert.False(viewModel.IsAccountPanelOpen);
-        Assert.True(viewModel.VipModal.IsOpen);
+        Assert.False(viewModel.VipModal.IsOpen);
     }
 
     [Fact]
-    public void OpenAccountSync_ClosesAccountPanelAndOpensModal()
+    public async Task OpenAccountSync_ClosesAccountPanelAndOpensModal()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], account, homePage);
+        var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "123";
         viewModel.AuthModal.LoginPassword = "123";
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
 
         viewModel.OpenAccountSyncCommand.Execute(null);
 
         Assert.False(viewModel.IsAccountPanelOpen);
         Assert.True(viewModel.AccountSyncModal.IsOpen);
-        Assert.Equal(AccountSyncModalViewModel.CloudSection, viewModel.AccountSyncModal.SelectedSectionKey);
+        Assert.Equal("1***@focusapp.local", viewModel.AccountSyncModal.MaskedEmail);
     }
 
     [Theory]
     [InlineData("123", "123", MembershipType.Normal, false)]
     [InlineData("456", "456", MembershipType.Annual, true)]
     [InlineData("789", "789", MembershipType.Lifetime, true)]
-    public void Login_UpdatesMembershipStateAndRoutesMembershipEntry(
+    public async Task Login_UpdatesMembershipStateAndRoutesMembershipEntry(
         string account,
         string password,
         MembershipType expectedMembership,
@@ -666,44 +675,37 @@ public sealed class MainWindowViewModelTests
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var accountNavigation = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], accountNavigation, homePage);
+        var viewModel = CreateMainWindow([home], accountNavigation, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = account;
         viewModel.AuthModal.LoginPassword = password;
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
 
         Assert.Equal(expectedMembership, viewModel.MembershipType);
         Assert.Equal(expectedVip, viewModel.IsVipMember);
         Assert.Equal(expectedVip, viewModel.StatisticsPage.CanViewDailyFocusRecord);
         Assert.Equal(expectedVip, viewModel.StatisticsPage.CanViewGoalInvestmentDetails);
-        Assert.True(viewModel.SettingsPage.CanUseForcedMode);
+        Assert.Equal(expectedVip, viewModel.SettingsPage.CanUseForcedMode);
 
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.OpenVipCommand.Execute(null);
 
-        if (expectedVip)
-        {
-            Assert.True(viewModel.MembershipCenter.IsOpen);
-            Assert.False(viewModel.VipModal.IsOpen);
-        }
-        else
-        {
-            Assert.True(viewModel.VipModal.IsOpen);
-            Assert.False(viewModel.MembershipCenter.IsOpen);
-        }
+        // The account menu always opens the website directly, for every tier.
+        Assert.False(viewModel.VipModal.IsOpen);
+        Assert.False(viewModel.IsAccountPanelOpen);
     }
 
     [Fact]
-    public void Logout_ResetsMembershipToNormal()
+    public async Task Logout_ResetsMembershipToNormal()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var accountNavigation = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home], accountNavigation, homePage);
+        var viewModel = CreateMainWindow([home], accountNavigation, homePage);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "789";
         viewModel.AuthModal.LoginPassword = "789";
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.LogoutCommand.Execute(null);
 
         Assert.False(viewModel.IsLoggedIn);
@@ -711,45 +713,40 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.IsVipMember);
         Assert.False(viewModel.StatisticsPage.CanViewDailyFocusRecord);
         Assert.False(viewModel.StatisticsPage.CanViewGoalInvestmentDetails);
-        Assert.True(viewModel.SettingsPage.CanUseForcedMode);
+        Assert.False(viewModel.SettingsPage.CanUseForcedMode);
     }
 
     [Fact]
-    public void AccountDeletion_ClearsSimulatedAccountStateAndReturnsHome()
+    public async Task AccountDeletionWebsiteEntry_KeepsTheActiveAccountAndPage()
     {
         var home = new NavigationItemViewModel(NavigationPage.Home, "Home", "H");
         var settings = new NavigationItemViewModel(NavigationPage.Settings, "Settings", "S");
         var accountNavigation = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
-        var viewModel = new MainWindowViewModel([home, settings], accountNavigation, homePage);
+        var viewModel = CreateMainWindow([home, settings], accountNavigation, homePage);
         viewModel.NavigateCommand.Execute(settings);
         viewModel.OpenAuthCommand.Execute(null);
         viewModel.AuthModal.LoginAccount = "789";
         viewModel.AuthModal.LoginPassword = "789";
-        viewModel.AuthModal.RegisterEmail = "cached@focusapp.local";
-        viewModel.AuthModal.RegisterCode = "123";
-        viewModel.AuthModal.RegisterPassword = "cached123";
-        viewModel.AuthModal.RegisterConfirmPassword = "cached123";
-        viewModel.AuthModal.LoginCommand.Execute(null);
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAccountSyncCommand.Execute(null);
-        viewModel.AccountSyncModal.OpenAccountDeletionCommand.Execute(null);
-        viewModel.AccountSyncModal.AccountDeletionConfirmation =
-            AccountSyncModalViewModel.AccountDeletionConfirmationPhrase;
+        viewModel.AccountSyncModal.OpenAccountWebsiteCommand.Execute("DeleteAccount");
 
-        viewModel.AccountSyncModal.ConfirmAccountDeletionCommand.Execute(null);
-
-        Assert.False(viewModel.IsLoggedIn);
-        Assert.False(viewModel.IsAccountPanelOpen);
-        Assert.False(viewModel.AccountSyncModal.IsOpen);
-        Assert.Equal(NavigationPage.Home, viewModel.CurrentPage);
-        Assert.Empty(viewModel.CurrentUserEmail);
-        Assert.Equal(MembershipType.Normal, viewModel.MembershipType);
-        Assert.False(viewModel.IsVipMember);
-        Assert.Empty(viewModel.AuthModal.LoginAccount);
-        Assert.Empty(viewModel.AuthModal.LoginPassword);
-        Assert.Empty(viewModel.AuthModal.RegisterEmail);
-        Assert.Empty(viewModel.AuthModal.RegisterCode);
-        Assert.Empty(viewModel.AuthModal.RegisterPassword);
-        Assert.Empty(viewModel.AuthModal.RegisterConfirmPassword);
+        Assert.True(viewModel.IsLoggedIn);
+        Assert.True(viewModel.AccountSyncModal.IsOpen);
+        Assert.Equal("该功能将在官网开放，敬请期待", viewModel.AccountSyncModal.WebsiteStatus);
+        Assert.Equal(NavigationPage.Settings, viewModel.CurrentPage);
+        Assert.Equal("789@focusapp.local", viewModel.CurrentUserEmail);
+        Assert.Equal(MembershipType.Lifetime, viewModel.MembershipType);
     }
+    private static MainWindowViewModel CreateMainWindow(
+        IEnumerable<NavigationItemViewModel> primaryNavigationItems,
+        NavigationItemViewModel accountNavigationItem, HomePageViewModel homePage,
+        SettingsPageViewModel? settingsPage = null, BlockingPageViewModel? blockingPage = null,
+        StatisticsOverviewViewModel? statisticsPage = null,
+        FocusApp.Desktop.Services.DesktopServiceConnection? serviceConnection = null,
+        FocusApp.Desktop.Services.IAudioService? audioService = null,
+        BrowserExtensionModalViewModel? browserExtensionModal = null) =>
+        new(primaryNavigationItems, accountNavigationItem, homePage, settingsPage, blockingPage,
+            statisticsPage, serviceConnection, audioService, browserExtensionModal, new FakeAccountClient());
 }

@@ -8,7 +8,7 @@
 
 var
   PreparingStarted, Applied, Committed, InstallFailed, Applying, Upgrade, CancelRequested: Boolean;
-  UserPrepared, UserApplied: Boolean;
+  UserPrepared, UserApplied, MembershipTrustUpdateApproved: Boolean;
   LifecycleDetail, PreparedDirectory, PlannedDirectory, UserTransaction, UserVolumeIdentity: String;
   UninstallLock: THandle;
 
@@ -133,6 +133,8 @@ begin
     Parameters := Parameters + ' -UserDeployment';
   if Action = 'Install' then
     Parameters := Parameters + ' -ServiceScript ' + AddQuotes(ExpandConstant('{tmp}\Install-FocusAppService.ps1'));
+  if (Action = 'Verify') and MembershipTrustUpdateApproved then
+    Parameters := Parameters + ' -UpdateMembershipTrust';
   Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Parameters, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @ReadLifecycleOutput);
   Result := Result and (ExitCode = 0);
@@ -243,6 +245,8 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Verified: Boolean;
 begin
   Result := '';
   try
@@ -276,7 +280,21 @@ begin
       begin
         if UserClientMode then UserPrepared := RunUserClient('Prepare')
         else if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
-        if LifecycleDetail = '' then RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
+        if LifecycleDetail = '' then
+        begin
+          MembershipTrustUpdateApproved := ExpandConstant('{param:UPDATEMEMBERSHIPTRUST|0}') = '1';
+          Verified := RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
+          if not Verified and (Pos('FOCUSTIME_MEMBERSHIP_TRUST_CONFLICT:', LifecycleDetail) > 0) and not WizardSilent then
+          begin
+            if MsgBox('本机管理员会员信任配置未包含本安装包的服务器公钥。' + #13#10 + LifecycleDetail + #13#10#13#10 +
+                '是否备份原配置，并新增本安装包内的服务器公钥？其他信任记录保持不变。安装失败时自动回滚。' + #13#10 +
+                '如果原配置用于主动禁用此服务器，请选择“否”。', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+            begin
+              MembershipTrustUpdateApproved := True;
+              RunLifecycle('Verify', TemporaryLifecycle, PreparedDirectory);
+            end;
+          end;
+        end;
       end;
     end;
     if LifecycleDetail <> '' then Result := '无法开始安装。' + #13#10 + LifecycleDetail;

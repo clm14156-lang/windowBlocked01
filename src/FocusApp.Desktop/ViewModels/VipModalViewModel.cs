@@ -79,7 +79,7 @@ public sealed class VipModalViewModel : INotifyPropertyChanged
 
     private void OpenOfficialWebsite()
     {
-        if (AccountWebsiteLinks.OfficialWebsite is not { } address)
+        if (AccountWebsiteLinks.Membership is not { } address)
         {
             UpgradeFeedback = "功能暂未开放";
             return;

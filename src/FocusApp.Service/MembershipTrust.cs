@@ -15,6 +15,17 @@ public static class MembershipTrust
         return stream is null ? null : JsonSerializer.Deserialize<TrustFile>(stream, JsonOptions);
     });
 
+    internal static TrustFile BundledConfiguration => BundledTrust.Value ?? throw new InvalidOperationException("安装包缺少会员信任配置。");
+    internal static string BundledConfigurationHash
+    {
+        get
+        {
+            using var stream = typeof(MembershipTrust).Assembly.GetManifestResourceStream("FocusApp.Service.Config.MembershipTrust.json")
+                ?? throw new InvalidOperationException("安装包缺少会员信任配置。");
+            return Convert.ToHexString(SHA256.HashData(stream));
+        }
+    }
+
     public static string MachineBinding(string windowsIdentity)
     {
         using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
@@ -49,7 +60,7 @@ public static class MembershipTrust
             ? keys.SingleOrDefault(x => x is not null && x.ApiScope == scope && x.KeyId == kid && x.Algorithm == "RS256")?.SubjectPublicKeyInfo
             : null;
 
-    private static bool Protected(FileSystemSecurity security)
+    internal static bool Protected(FileSystemSecurity security)
     {
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
@@ -61,6 +72,6 @@ public static class MembershipTrust
             rule.AccessControlType != AccessControlType.Allow || (rule.FileSystemRights & writable) == 0 ||
             administrators.Equals(rule.IdentityReference) || system.Equals(rule.IdentityReference));
     }
-    private sealed record TrustFile(TrustKey[] Keys);
-    private sealed record TrustKey(string ApiScope, string KeyId, string Algorithm, string SubjectPublicKeyInfo);
+    internal sealed record TrustFile(TrustKey[] Keys, string? ApiBaseUrl = null, string? RequiredKeyId = null);
+    internal sealed record TrustKey(string ApiScope, string KeyId, string Algorithm, string SubjectPublicKeyInfo);
 }

@@ -24,16 +24,19 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
     private string _statusMessage = "";
     private string _sessionStatus = "";
     private bool _initialSessionLoaded;
+    private bool _sessionEnded;
+    private readonly SynchronizationContext? ui = SynchronizationContext.Current;
+    internal Func<Task<bool>>? BeforeLoginAsync { get; set; }
 
     public AuthModalViewModel(IAccountClient? accounts = null)
     {
         _accounts = accounts ?? CloudAccountClient.CreateDefault();
-        if (_accounts is IDeviceSessionClient devices)
-            devices.SessionEnded += (_, _) =>
+        if (_accounts is ICloudSessionEvents sessions)
+            sessions.SessionEnded += (_, _) =>
             {
-                SessionStatus = "登录已失效";
-                StatusMessage = "当前登录已退出或失效，请重新登录。";
-                SessionCleared?.Invoke(this, EventArgs.Empty);
+                if (ui is not null && ui != SynchronizationContext.Current)
+                    ui.Post(_ => ObserveSessionEnded(sessions.LastSessionEndCode), null);
+                else ObserveSessionEnded(sessions.LastSessionEndCode);
             };
         CloseCommand = new RelayCommand<object>(_ => Close());
         LoginCommand = new AsyncCommand(() => RunAsync(LoginAsync));
@@ -142,6 +145,13 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
 
     private async Task LoginAsync()
     {
+        if (BeforeLoginAsync is not null && !await BeforeLoginAsync())
+        {
+            StatusMessage = "请先完成当前专注或保存本地记录，再重新登录。";
+            HasLoginError = true;
+            return;
+        }
+        _sessionEnded = false;
         IsLoggingIn = true;
         try
         {
@@ -217,7 +227,7 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
                 else SessionCleared?.Invoke(this, EventArgs.Empty);
             }
             var account = await _accounts.RestoreAsync();
-            if (account is null) { SessionStatus = ""; SessionCleared?.Invoke(this, EventArgs.Empty); return; }
+            if (account is null) { if (!_sessionEnded) SessionStatus = ""; SessionCleared?.Invoke(this, EventArgs.Empty); return; }
             SessionStatus = account.IsOffline ? "离线：暂时无法验证云端会话" : "云端会话已连接";
             LoginSucceeded?.Invoke(this, new LoginSucceededEventArgs(account.Email, account.Membership));
         }
@@ -255,6 +265,8 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
                 "account_locked" => "登录失败次数过多，请在 15 分钟后重试。",
                 "rate_limit_exceeded" => "操作过于频繁，请稍后再试。",
                 "session_limit_reached" => "登录会话已达上限，请先退出已有设备或会话。",
+                "session_replaced" => "账号已在其他设备登录，请重新登录。",
+                "local_focus_pending" => "请先完成当前专注或保存本地记录，再重新登录。",
                 "authentication_required" or "invalid_session" or "refresh_reused" => "登录已失效，请重新登录。",
                 "validation_failed" or "invalid_device" => "请检查邮箱和密码格式。",
                 _ => "请求未完成，请稍后重试。"
@@ -272,6 +284,19 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
     {
         LoginPassword = "";
         PasswordsCleared?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ObserveSessionEnded(string? code)
+    {
+        _sessionEnded = true;
+        SessionStatus = "登录已失效";
+        StatusMessage = code == "session_replaced"
+            ? "账号已在其他设备登录，请重新登录。" : "当前登录已退出或失效，请重新登录。";
+        ClearPasswords();
+        ClearCaptcha();
+        HasLoginError = true;
+        IsOpen = true;
+        SessionCleared?.Invoke(this, EventArgs.Empty);
     }
 
     public event EventHandler? SessionCleared;

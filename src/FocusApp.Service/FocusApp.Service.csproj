@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <MembershipTrustConfiguration Condition="'$(MembershipTrustConfiguration)' == ''">$(MSBuildProjectDirectory)\Config\MembershipTrust.json</MembershipTrustConfiguration>
     <NuGetLockFilePath Condition="'$(InstallerBuild)' == 'true'">$(MSBuildProjectDirectory)\packages.installer.lock.json</NuGetLockFilePath>
   </PropertyGroup>
 
@@ -11,7 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Config\MembershipTrust.json" LogicalName="FocusApp.Service.Config.MembershipTrust.json" />
+    <EmbeddedResource Include="$(MembershipTrustConfiguration)" LogicalName="FocusApp.Service.Config.MembershipTrust.json" />
     <InternalsVisibleTo Include="FocusApp.Tests" />
   </ItemGroup>
 
