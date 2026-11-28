@@ -190,6 +190,7 @@ public partial class MainWindow : Window
         {
             oldViewModel.HomePage.FocusSession.PropertyChanged -= FocusSession_PropertyChanged;
             oldViewModel.PropertyChanged -= MainViewModel_PropertyChanged;
+            oldViewModel.SoftwareUpdates.PropertyChanged -= UpdateState_PropertyChanged;
         }
 
         if (e.NewValue is MainWindowViewModel newViewModel)
@@ -198,9 +199,16 @@ public partial class MainWindow : Window
             _entranceFromHome = newViewModel.HomePage.FocusSession.IsPreparing;
             newViewModel.HomePage.FocusSession.PropertyChanged += FocusSession_PropertyChanged;
             newViewModel.PropertyChanged += MainViewModel_PropertyChanged;
+            newViewModel.SoftwareUpdates.PropertyChanged += UpdateState_PropertyChanged;
             ShowCurrentPage(newViewModel);
             if (newViewModel.HomePage.FocusSession.IsPreparing) FocusScene.PrepareEntranceResources();
         }
+    }
+
+    private void UpdateState_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SoftwareUpdateViewModel.HasUpdate) &&
+            DataContext is MainWindowViewModel { SoftwareUpdates.HasUpdate: false }) CloseHomeUpdatePoptip();
     }
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -227,15 +235,11 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private void HomeDownloadButton_MouseEnter(object sender, MouseEventArgs e)
-    {
-        _homeUpdateCloseTimer.Stop();
-        HomeUpdatePoptip.Visibility = Visibility.Visible;
-    }
-
     private void HomeDownloadButton_Click(object sender, RoutedEventArgs e)
     {
+        if (DataContext is not MainWindowViewModel { SoftwareUpdates.HasUpdate: true }) return;
         _homeUpdateCloseTimer.Stop();
+        if (HomeUpdatePoptip.IsVisible) { CloseHomeUpdatePoptip(); return; }
         HomeUpdatePoptip.Visibility = Visibility.Visible;
         if (!HomeDownloadButton.IsMouseOver) HomeUpdateLaterButton.Focus();
     }
@@ -496,6 +500,7 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
+        if (DataContext is MainWindowViewModel model) model.SoftwareUpdates.PropertyChanged -= UpdateState_PropertyChanged;
         FocusScene.FinishEntrance();
         if (_hotKeySource is not null)
         {

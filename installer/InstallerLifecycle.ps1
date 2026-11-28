@@ -13,7 +13,8 @@ param(
     [string]$PayloadManifest,
     [long]$TemporaryBytes,
     [switch]$UserDeployment,
-    [switch]$UpdateMembershipTrust
+    [switch]$UpdateMembershipTrust,
+    [switch]$ApplyStagedClient
 )
 
 $ErrorActionPreference = 'Stop'
@@ -606,6 +607,7 @@ try {
                     (Get-Acl -LiteralPath $installRoot).GetSecurityDescriptorBinaryForm()
                 } else { $null }
                 MaintenanceStarted = $false
+                StagedClientApplied = $false
             }
             $state | Export-Clixml -LiteralPath $journal
             if (!$upgrade -and !$UserDeployment) {
@@ -651,6 +653,14 @@ try {
             if (!$UserDeployment) { Assert-FocusAppInstallDirectory $installRoot -Client }
             Assert-FocusAppInstallDirectory $serviceRoot
             try {
+                if ($ApplyStagedClient) {
+                    if ($UserDeployment -or !$state.Upgrade -or !$state.MaintenanceStarted) {
+                        throw 'Staged updates require an existing protected client and completed verification.'
+                    }
+                    $state.StagedClientApplied = $true
+                    $state | Export-Clixml -LiteralPath $journal
+                    Copy-InstallTree $stagedClient $installRoot
+                }
                 [Console]::WriteLine('FOCUSTIME_SERVICE_COPY')
                 if ($UserDeployment) {
                     # Runtime files come from the installer, never from the user's volume.
@@ -710,6 +720,10 @@ try {
             if ($state.Upgrade -and $state.MaintenanceStarted) {
                 if (!$UserDeployment) {
                     Assert-FocusAppInstallDirectory $installRoot -Client
+                    if ($state.StagedClientApplied) {
+                        $newClientFiles = @(Get-PayloadFiles (Join-Path $stagedClient $manifestName) | Where-Object { $_ -notin $state.PreviousFiles })
+                        Remove-PayloadFiles $installRoot $newClientFiles
+                    }
                     Copy-InstallTree $clientBackup $installRoot
                 }
             } elseif ($state.CreatedClient -and (Test-FocusAppDirectoryPath $installRoot) -and

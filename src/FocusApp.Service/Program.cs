@@ -11,6 +11,15 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         var installed = WindowsServiceHelpers.IsWindowsService();
+        if (!installed && args is ["--software-update-trust", var configuration])
+        {
+            var expected = System.Text.Json.JsonSerializer.Deserialize<FocusApp.Contracts.Updates.UpdateConfiguration>(
+                File.ReadAllText(configuration), FocusApp.Contracts.Updates.UpdateFormat.Json);
+            if (expected != FocusApp.Contracts.Updates.UpdateConfiguration.ReadEmbedded()) return 61;
+            return 0;
+        }
+        if (!installed && args is [SoftwareUpdateMaintenance.Command, .. var updateArguments])
+            return await SoftwareUpdateMaintenance.RunAsync(updateArguments);
         if (!installed && args is ["--membership-trust", .. var trustArguments])
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);

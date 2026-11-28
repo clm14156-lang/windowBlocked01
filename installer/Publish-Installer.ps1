@@ -15,12 +15,21 @@ param(
     [ValidatePattern('^[0-9a-fA-F]{40}$')]
     [string]$SigningCertificateThumbprint,
     [switch]$LocalMachineCertificate,
-    [uri]$TimestampUrl
+    [uri]$TimestampUrl,
+    [string]$UpdatePublicKeyFile,
+    [uri]$UpdateFeedUrl,
+    [string]$UpdateSigningKeyFile,
+    [string]$UpdateFeedDirectory,
+    [string]$UpdateNotes = '',
+    [string]$LocalUpdateDirectory,
+    [string]$WorkDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
-$work = Join-Path $repository '.codex-build\installer'
+$work = if ($WorkDirectory) { [IO.Path]::GetFullPath($WorkDirectory).TrimEnd('\') } else { Join-Path $repository '.codex-build\installer' }
+if ($work -eq [IO.Path]::GetPathRoot($work).TrimEnd('\') -or $work -eq $repository -or
+    $repository.StartsWith($work + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe installer work directory.' }
 $payload = Join-Path $work 'payload'
 $servicePayload = Join-Path $work 'service-payload'
 $installerHelpers = Join-Path $work 'installer-helpers'
@@ -37,7 +46,8 @@ if (!(Test-Path -LiteralPath $dotnetCli -PathType Leaf)) {
 if (!$UnsignedTestBuild -and !$ApiBaseUrl) {
     throw 'A formal release requires an explicit HTTPS -ApiBaseUrl.'
 }
-if ($ApiBaseUrl -and (!$ApiBaseUrl.IsAbsoluteUri -or $ApiBaseUrl.Scheme -ne 'https' -or
+if ($ApiBaseUrl -and (!$ApiBaseUrl.IsAbsoluteUri -or
+        ($ApiBaseUrl.Scheme -ne 'https' -and !($UnsignedTestBuild -and $ApiBaseUrl.Scheme -eq 'http' -and $ApiBaseUrl.IsLoopback)) -or
         $ApiBaseUrl.UserInfo -or $ApiBaseUrl.Query -or $ApiBaseUrl.Fragment -or !$ApiBaseUrl.AbsolutePath.EndsWith('/'))) {
     throw 'The release API URL must be absolute HTTPS, end in /, and contain no credentials, query or fragment.'
 }
@@ -54,6 +64,10 @@ if (!$UnsignedTestBuild -and $ReusePublish) {
 $productionBuild = (!$UnsignedTestBuild).ToString().ToLowerInvariant()
 if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Packaging requires PowerShell 7.2 or later.' }
 if ($SkipMembershipServerCheck -and !$UnsignedTestBuild) { throw 'A formal release must verify the running membership signing key.' }
+if ($LocalUpdateDirectory -and (!$UnsignedTestBuild -or $UpdateFeedUrl -or !$UpdatePublicKeyFile -or ![IO.Path]::IsPathFullyQualified($LocalUpdateDirectory))) {
+    throw 'A packaged local update directory requires an unsigned test build, a public key, an absolute path and no HTTPS update feed.'
+}
+if ($LocalUpdateDirectory) { $LocalUpdateDirectory = [IO.Path]::GetFullPath($LocalUpdateDirectory) }
 . (Join-Path $PSScriptRoot 'MembershipReleaseTrust.ps1')
 if (!$MembershipTrustFile) { $MembershipTrustFile = Join-Path $repository 'src\FocusApp.Service\Config\MembershipTrust.json' }
 $effectiveApi = if ($ApiBaseUrl) { $ApiBaseUrl } else { [uri]'http://127.0.0.1:5080/' }
@@ -62,6 +76,32 @@ $trustInputDirectory = Join-Path $work 'release-input'
 New-Item -ItemType Directory -Path $trustInputDirectory -Force | Out-Null
 $trustInput = Join-Path $trustInputDirectory 'MembershipTrust.json'
 $releaseTrust | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $trustInput -Encoding utf8
+$updateTrustInput = Join-Path $trustInputDirectory 'UpdateTrust.json'
+$updatePublicKey = ''
+if ($UpdatePublicKeyFile) {
+    $updatePublicKey = [IO.File]::ReadAllText((Get-Item -LiteralPath $UpdatePublicKeyFile).FullName)
+    $updateRsa = [Security.Cryptography.RSA]::Create()
+    try {
+        $updateRsa.ImportFromPem($updatePublicKey)
+        if ($updateRsa.KeySize -lt 3072 -or $updatePublicKey -match 'PRIVATE KEY') { throw 'Supply a public RSA 3072-bit update key.' }
+    } finally { $updateRsa.Dispose() }
+}
+if ($UpdateFeedUrl -and (!$updatePublicKey -or !$UpdateFeedUrl.IsAbsoluteUri -or $UpdateFeedUrl.Scheme -ne 'https' -or
+    $UpdateFeedUrl.UserInfo -or $UpdateFeedUrl.Query -or $UpdateFeedUrl.Fragment -or !$UpdateFeedUrl.AbsolutePath.EndsWith('/'))) {
+    throw 'An update feed requires a trusted public key and an absolute HTTPS URL ending in /.'
+}
+if ([bool]$UpdateSigningKeyFile -ne [bool]$UpdateFeedDirectory) { throw 'Specify both -UpdateSigningKeyFile and -UpdateFeedDirectory.' }
+if ($UpdateSigningKeyFile) {
+    $signingRsa = [Security.Cryptography.RSA]::Create()
+    try {
+        $signingRsa.ImportFromPem([IO.File]::ReadAllText((Get-Item -LiteralPath $UpdateSigningKeyFile).FullName))
+        if (!$updatePublicKey -or $signingRsa.ExportSubjectPublicKeyInfoPem().Trim() -ne $updatePublicKey.Trim()) {
+            throw 'The update signing key must match the public key embedded in the installer.'
+        }
+    } finally { $signingRsa.Dispose() }
+}
+@{ publicKeyPem=$updatePublicKey; feedUrl=$(if ($UpdateFeedUrl) { $UpdateFeedUrl.AbsoluteUri } else { $null }); localDirectory=$LocalUpdateDirectory } |
+    ConvertTo-Json | Set-Content -LiteralPath $updateTrustInput -Encoding utf8
 
 function Assert-ToolPublisher([string]$Path, [string]$Organization) {
     $tool = Get-Item -LiteralPath $Path
@@ -149,8 +189,7 @@ if (!$UnsignedTestBuild) {
 function Reset-OutputDirectory([string]$Path) {
     if (Test-Path -LiteralPath $Path) {
         $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
-        $workspace = (Resolve-Path -LiteralPath $repository).ProviderPath.TrimEnd('\')
-        if (!$resolved.StartsWith($workspace + '\.codex-build\installer\', [StringComparison]::OrdinalIgnoreCase) -or
+        if (!$resolved.StartsWith($work + '\', [StringComparison]::OrdinalIgnoreCase) -or
             (Get-Item -LiteralPath $resolved -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Refusing to clear an unexpected output directory: $resolved"
         }
@@ -196,7 +235,7 @@ foreach ($component in $components) {
         & $dotnetCli publish $project -c Release -r win-x64 --self-contained true -o $output `
             "-p:Version=$Version" -p:PublishSingleFile=false -p:PublishTrimmed=false -p:InstallerBuild=true `
             "-p:FocusTimeProduction=$productionBuild" "-p:RuntimeFrameworkVersion=$runtimeVersion" `
-            "-p:MembershipTrustConfiguration=$trustInput" @restoreArguments
+            "-p:MembershipTrustConfiguration=$trustInput" "-p:UpdateTrustConfiguration=$updateTrustInput" @restoreArguments
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $component." }
     }
     $executable = Get-Item -LiteralPath (Join-Path $output "$component.exe")
@@ -239,6 +278,16 @@ foreach ($required in 'hostfxr.dll', 'coreclr.dll', 'PresentationFramework.dll',
 # Also rejects stale -ReusePublish output: check the resource inside the executable that will ship.
 & (Join-Path $servicePayload 'FocusApp.Service.exe') --membership-trust validate $effectiveApi.AbsoluteUri $releaseTrust.requiredKeyId (Get-FileHash -LiteralPath $trustInput -Algorithm SHA256).Hash
 if ($LASTEXITCODE -ne 0) { throw 'Published service membership trust does not match the selected API/server. Rebuild without -ReusePublish.' }
+$trustCheck = [Diagnostics.ProcessStartInfo]::new((Join-Path $servicePayload 'FocusApp.Service.exe'))
+$trustCheck.UseShellExecute = $false
+$trustCheck.CreateNoWindow = $true
+$trustCheck.ArgumentList.Add('--software-update-trust')
+$trustCheck.ArgumentList.Add($updateTrustInput)
+$trustCheckProcess = [Diagnostics.Process]::Start($trustCheck)
+try {
+    if (!$trustCheckProcess.WaitForExit(15000)) { $trustCheckProcess.Kill(); throw 'Published service does not support the update trust check. Rebuild without -ReusePublish.' }
+    if ($trustCheckProcess.ExitCode -ne 0) { throw 'Published update trust differs from the release inputs. Rebuild without -ReusePublish.' }
+} finally { $trustCheckProcess.Dispose() }
 
 foreach ($required in 'FocusApp.Service.exe', 'hostfxr.dll', 'coreclr.dll', 'e_sqlite3.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $servicePayload $required) -PathType Leaf)) { throw "Incomplete service publish output: $required" }
@@ -249,6 +298,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'InstallerLifecycle.ps1'), (Join
     (Join-Path $repository 'scripts\FocusAppInstallDirectory.ps1') -Destination $installerHelpers
 $registrationScript = Join-Path $installerHelpers 'Install-FocusAppService.ps1'
 Copy-Item -LiteralPath (Join-Path $repository 'scripts\Install-FocusAppService.ps1') -Destination $registrationScript
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Apply-FocusTimeUpdate.ps1') -Destination $installerHelpers
 if (!$UnsignedTestBuild) {
     $signedCopies = @{}
     foreach ($file in (Get-ChildItem -LiteralPath $payload,$servicePayload -File | Where-Object Name -match '^FocusApp\..+\.(exe|dll)$')) {
@@ -291,6 +341,11 @@ if (!$UnsignedTestBuild) {
         membershipTrustSha256 = (Get-FileHash -LiteralPath $trustInput -Algorithm SHA256).Hash } | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $payload $buildInfo) -Encoding UTF8
     $installedFiles += $buildInfo
+}
+# Keep maintenance tools in the protected service's managed payload, so updates and
+# uninstall share the same file inventory. The Inno entries use these same bytes.
+Get-ChildItem -LiteralPath $installerHelpers -Filter '*.ps1' -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $servicePayload $_.Name) -Force
 }
 $manifest = 'FocusTime.InstallManifest.txt'
 Set-Content -LiteralPath (Join-Path $payload $manifest) -Value ($installedFiles | Sort-Object) -Encoding UTF8
@@ -346,3 +401,7 @@ if (!$UnsignedTestBuild) {
 }
 Get-Item -LiteralPath $setup
 Get-FileHash -LiteralPath $setup -Algorithm SHA256
+if ($UpdateSigningKeyFile) {
+    & (Join-Path $PSScriptRoot 'Publish-Update.ps1') -ClientPayload $payload -ServicePayload $servicePayload -Version $Version `
+        -SigningKeyFile $UpdateSigningKeyFile -FeedDirectory $UpdateFeedDirectory -InstallerPath $setup -Notes $UpdateNotes
+}

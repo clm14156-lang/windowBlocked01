@@ -1,7 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <UpdateTrustConfiguration Condition="'$(UpdateTrustConfiguration)' == ''">$(MSBuildProjectDirectory)\Updates\UpdateTrust.json</UpdateTrustConfiguration>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(FocusTimeProduction)' == 'true'">
+    <DefineConstants>$(DefineConstants);FOCUSTIME_PRODUCTION</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(UpdateTrustConfiguration)" LogicalName="FocusApp.Contracts.UpdateTrust.json" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(InstallerBuild)' == 'true'">
     <DefineConstants>$(DefineConstants);FOCUSTIME_INSTALLED_CLIENT</DefineConstants>
   </PropertyGroup>

@@ -1,5 +1,7 @@
 # 专注时光 Windows 安装程序
 
+文件级增量更新、本地更新源联调和后续安装包服务器接口接入见 [增量更新说明](../Docs/IncrementalUpdates.md)。
+
 在仓库根目录运行以下命令生成未签名的内部测试包。编译需要 `global.json` 固定的 .NET SDK 及 Inno Setup 7。
 
 ```powershell

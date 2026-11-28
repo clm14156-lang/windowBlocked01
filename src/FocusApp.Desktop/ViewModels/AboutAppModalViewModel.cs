@@ -10,7 +10,6 @@ public sealed class AboutAppModalViewModel : INotifyPropertyChanged
     public AboutAppModalViewModel()
     {
         CloseCommand = new RelayCommand<object>(_ => Close());
-        CheckUpdateCommand = new RelayCommand<object>(_ => FeedbackMessage = "检查更新功能暂未开放");
         OpenLinkCommand = new RelayCommand<string>(OpenLink);
         var assembly = typeof(AboutAppModalViewModel).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
@@ -34,7 +33,6 @@ public sealed class AboutAppModalViewModel : INotifyPropertyChanged
         }
     }
     public ICommand CloseCommand { get; }
-    public ICommand CheckUpdateCommand { get; }
     public ICommand OpenLinkCommand { get; }
 
     public void Open()

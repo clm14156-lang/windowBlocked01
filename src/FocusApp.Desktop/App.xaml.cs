@@ -135,6 +135,7 @@ public partial class App : Application
             {
                 _ = _serviceConnection.StartAsync();
                 mainViewModel.StartCloudConnectionMonitoring();
+                _ = mainViewModel.SoftwareUpdates.InitializeOnStartupAsync();
             }));
     }
 
@@ -142,6 +143,7 @@ public partial class App : Application
     {
         DesktopDiagnostics.RecordAction("Application.Exit", $"ExitCode={e.ApplicationExitCode}");
         _mainViewModel?.StopCloudConnectionMonitoring();
+        _mainViewModel?.SoftwareUpdates.Dispose();
         _mainViewModel?.RecordRecovery?.CompletePendingDiskWrite();
         _mainViewModel = null;
         BlockedAccessNotificationService.Shutdown();

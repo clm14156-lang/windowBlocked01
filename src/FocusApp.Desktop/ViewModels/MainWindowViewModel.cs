@@ -70,7 +70,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         DesktopServiceConnection? serviceConnection = null,
         IAudioService? audioService = null,
         BrowserExtensionModalViewModel? browserExtensionModal = null,
-        IAccountClient? accountClient = null)
+        IAccountClient? accountClient = null,
+        SoftwareUpdateViewModel? softwareUpdates = null)
     {
         PrimaryNavigationItems = new ReadOnlyCollection<NavigationItemViewModel>(
             primaryNavigationItems.ToList());
@@ -83,6 +84,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         AccountNavigationItem = accountNavigationItem;
         BrowserExtensionModal = browserExtensionModal ?? new BrowserExtensionModalViewModel();
         HomePage = homePage;
+        SoftwareUpdates = softwareUpdates ?? new SoftwareUpdateViewModel(() => HomePage.FocusSession.IsFocusing || HomePage.FocusSession.IsPreparing);
+        AboutAppModal = new AboutAppModalViewModel();
         HomePage.ResolveInterruptedFocus = ResolveInterruptedFocusAsync;
         _focusCheckpointTimer.Tick += async (_, _) => await SaveFocusCheckpointAsync();
         StatisticsPage = statisticsPage ?? new StatisticsOverviewViewModel();
@@ -361,7 +364,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public VipModalViewModel VipModal { get; } = new();
     public BrowserExtensionModalViewModel BrowserExtensionModal { get; }
-    public AboutAppModalViewModel AboutAppModal { get; } = new();
+    public AboutAppModalViewModel AboutAppModal { get; }
+    public SoftwareUpdateViewModel SoftwareUpdates { get; }
 
 
 

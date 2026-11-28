@@ -36,6 +36,7 @@ public static class ClientProcessShutdown
                 return 2;
             }
 
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             foreach (var process in processes)
             {
                 if (process.HasExited) continue;
@@ -47,9 +48,11 @@ public static class ClientProcessShutdown
                     Console.WriteLine($"Exit refused or unavailable: {process.ProcessName} PID={process.Id} Session={process.SessionId}. Check forced focus and pending saves.");
                     return 3;
                 }
+                // The tray also asks the desktop to exit. Wait for the desktop's
+                // asynchronous save/close before requesting tray exit, otherwise
+                // the duplicate request can be refused while the window is closing.
+                await process.WaitForExitAsync(timeout.Token);
             }
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await Task.WhenAll(processes.Select(p => p.WaitForExitAsync(timeout.Token)));
             return 0;
         }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
