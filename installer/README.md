@@ -26,7 +26,9 @@
 
 正式包必须指定 HTTPS API 基址。客户端仅使用包内地址，地址不得包含凭据、查询字符串或片段。开发和未签名测试包可沿用本机默认地址。
 
-发布脚本以锁定模式还原依赖，并校验 NuGet 签名、运行时及 SQLite 包版本。服务项目对开发和安装发布各使用一份锁文件，因为安装发布会包含共享的 Desktop Runtime。升级依赖时使用仓库的 `NuGet.Config`，分别按开发设置及发布所需的 `win-x64`、自包含属性还原，审阅锁文件变化后一起提交。正式包内的 `FocusTime.BuildInfo.json` 记录源码提交和构建输入摘要。
+发布脚本以锁定模式还原依赖，并校验 NuGet 签名、运行时及 SQLite 包版本。Desktop 和 Agent 携带 WPF Desktop Runtime；Service 仅携带 .NET Core Runtime，不引用 Windows Desktop 框架。服务项目对开发和安装发布仍各使用一份锁文件。升级依赖时使用仓库的 `NuGet.Config`，分别按开发设置及发布所需的 `win-x64`、自包含属性还原，审阅锁文件变化后一起提交。正式包内的 `FocusTime.BuildInfo.json` 记录源码提交和构建输入摘要。
+
+公共项目配置仅保留 `zh-Hans` 卫星资源；其他 Windows 界面语言回退到框架内置的中性资源，不启用全球化不变模式。Desktop 项目通过 `Resource Remove` 排除已归档图片，原图保留在源码中；项目资源规则变化时会自动刷新 WPF 生成资源，正常构建和发布无需手动清理发布文件。
 
 客户端默认安装到系统 `Program Files` 下的 `FocusApp`。自定义安装可选择 C、D、E 等已挂载的本地卷。选择盘符根目录时使用该盘下的 `FocusApp` 子目录。选择已有文件的普通目录时，安装器会确认后使用其 `FocusApp` 子目录。
 

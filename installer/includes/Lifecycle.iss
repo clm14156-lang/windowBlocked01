@@ -10,6 +10,7 @@ var
   PreparingStarted, Applied, Committed, InstallFailed, Applying, Upgrade, CancelRequested: Boolean;
   UserPrepared, UserApplied, MembershipTrustUpdateApproved: Boolean;
   LifecycleDetail, PreparedDirectory, PlannedDirectory, UserTransaction, UserVolumeIdentity: String;
+  RecoveryTransaction, RecoveryClientRoot: String;
   UninstallLock: THandle;
 
 function CreateInstallMutex(Security: NativeUInt; InitialOwner: Boolean; const Name: String): THandle;
@@ -62,6 +63,8 @@ begin
   else if Line = UserModeMarker then UserClientMode := True
   else if Pos(UserTransactionPrefix, Line) = 1 then UserTransaction := Copy(Line, Length(UserTransactionPrefix) + 1, Length(Line))
   else if Pos(UserVolumePrefix, Line) = 1 then UserVolumeIdentity := Copy(Line, Length(UserVolumePrefix) + 1, Length(Line))
+  else if Pos('FOCUSTIME_RECOVERY_ID: ', Line) = 1 then RecoveryTransaction := Copy(Line, Length('FOCUSTIME_RECOVERY_ID: ') + 1, Length(Line))
+  else if Pos('FOCUSTIME_RECOVERY_ROOT: ', Line) = 1 then RecoveryClientRoot := Copy(Line, Length('FOCUSTIME_RECOVERY_ROOT: ') + 1, Length(Line))
   else if (Line = 'FOCUSTIME_SERVICE_COPY') and not CancelRequested then ShowServiceCopyProgress
   else if (Line = 'FOCUSTIME_SERVICE_REGISTER') and not CancelRequested then ShowServiceRegistrationProgress
   else if (Line = 'FOCUSTIME_SERVICE_VERIFY') and not CancelRequested then SetInstallStatus('正在检查后台服务...')
@@ -96,6 +99,7 @@ begin
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'PATH_WRITE', '普通用户可修改此安装目录或程序文件。请选择权限受保护的目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'MISSING_PARENT', '系统服务目录的上级目录不存在。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'OCCUPIED_PATH', '实际安装目录已有其他文件。请选择其他目录，或指定一个新的子目录。');
+    if MessageText = '' then MessageText := ErrorDetail(Detail, 'RECOVERY_REQUIRED', '上次安装尚未恢复完成。原文件与恢复记录已保留，请检查以下原因后重试：');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'TOO_LONG', '安装路径过长。请选择层级更少或名称更短的目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'RESERVED', '该路径用于专注时光 Windows 服务。请为客户端选择其他目录。');
     if MessageText = '' then MessageText := ErrorDetail(Detail, 'RELOCATION', '覆盖升级需要使用当前安装目录。若要换位置，请先卸载旧版本。当前目录：');
@@ -135,20 +139,22 @@ begin
     Parameters := Parameters + ' -ServiceScript ' + AddQuotes(ExpandConstant('{tmp}\Install-FocusAppService.ps1'));
   if (Action = 'Verify') and MembershipTrustUpdateApproved then
     Parameters := Parameters + ' -UpdateMembershipTrust';
+  if Action = 'CompleteRecovery' then
+    Parameters := Parameters + ' -RecoveryId ' + AddQuotes(RecoveryTransaction);
   Result := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Parameters, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @ReadLifecycleOutput);
   Result := Result and (ExitCode = 0);
   if not Result and (LifecycleDetail = '') then LifecycleDetail := '安装检查未能完成。错误代码 ' + IntToStr(ExitCode);
 end;
 
-function RunUserClient(const Action: String): Boolean;
+function RunUserClientAt(const Action, ClientRoot, Transaction: String): Boolean;
 var
   Worker, Arguments: String;
   Code: Integer;
 begin
   Worker := ExpandConstant('{tmp}\FocusTimeTransaction\service-staging\FocusApp.Service.exe');
-  Arguments := Action + ' ' + AddQuotes(PreparedDirectory) + ' ' +
-    AddQuotes(ExpandConstant('{tmp}\FocusTimeTransaction\client-staging')) + ' ' + UserTransaction;
+  Arguments := Action + ' ' + AddQuotes(ClientRoot) + ' ' +
+    AddQuotes(ExpandConstant('{tmp}\FocusTimeTransaction\client-staging')) + ' ' + Transaction;
   Code := 50;
   try
     Result := ExecAsOriginalUser(Worker, '--user-client-deployment ' + Arguments,
@@ -172,7 +178,12 @@ begin
   else
     LifecycleDetail := '无法按登录用户权限完成客户端安装。请检查目录、文件占用和磁盘状态。';
   end;
-  LifecycleDetail := LifecycleDetail + #13#10 + PreparedDirectory + '（错误代码 ' + IntToStr(Code) + '）';
+  LifecycleDetail := LifecycleDetail + #13#10 + ClientRoot + '（错误代码 ' + IntToStr(Code) + '）';
+end;
+
+function RunUserClient(const Action: String): Boolean;
+begin
+  Result := RunUserClientAt(Action, PreparedDirectory, UserTransaction);
 end;
 
 function TemporaryLifecycle: String;
@@ -183,6 +194,68 @@ end;
 function InstalledLifecycle: String;
 begin
   Result := ExpandConstant('{#ServiceDirectory}\InstallerLifecycle.ps1');
+end;
+
+function RecoverUnfinishedInstallation: Boolean;
+begin
+  RecoveryTransaction := '';
+  RecoveryClientRoot := '';
+  Result := RunLifecycle('Recover', TemporaryLifecycle, PreparedDirectory);
+  if not Result or (RecoveryTransaction = '') then Exit;
+  if RecoveryClientRoot <> '' then
+  begin
+    Result := RunUserClientAt('Discard', RecoveryClientRoot, RecoveryTransaction);
+    if not Result then Exit;
+  end;
+  Result := RunLifecycle('CompleteRecovery', TemporaryLifecycle, PreparedDirectory);
+  if Result then RecoveryTransaction := '';
+end;
+
+function RollbackFailedInstallation: Boolean;
+var
+  OriginalError, CleanupErrors: String;
+begin
+  OriginalError := LifecycleDetail;
+  CleanupErrors := '';
+  Result := True;
+  if Committed then Exit;
+  if not UserApplied and not UserPrepared and not PreparingStarted and (RecoveryTransaction = '') then Exit;
+  Log('FOCUSTIME_ROLLBACK_BEGIN');
+  try
+    if UserApplied then
+    begin
+      if RunUserClient('Rollback') then UserApplied := False
+      else begin Result := False; CleanupErrors := CleanupErrors + #13#10 + LifecycleDetail; end;
+    end;
+    if UserPrepared and not UserApplied then
+    begin
+      if RunUserClient('Discard') then UserPrepared := False
+      else begin Result := False; CleanupErrors := CleanupErrors + #13#10 + LifecycleDetail; end;
+    end;
+    if not Upgrade then ReleaseClient;
+    if PreparingStarted then
+    begin
+      RecoveryTransaction := '';
+      if RunLifecycle('Rollback', TemporaryLifecycle, PreparedDirectory) then PreparingStarted := False
+      else begin Result := False; CleanupErrors := CleanupErrors + #13#10 + LifecycleDetail; end;
+    end;
+    if Result and (RecoveryTransaction <> '') then
+    begin
+      Result := RunLifecycle('CompleteRecovery', TemporaryLifecycle, PreparedDirectory);
+      if Result then RecoveryTransaction := ''
+      else CleanupErrors := CleanupErrors + #13#10 + LifecycleDetail;
+    end;
+  except
+    Result := False;
+    CleanupErrors := CleanupErrors + #13#10 + GetExceptionMessage;
+  end;
+  LifecycleDetail := OriginalError;
+  if Result then Log('FOCUSTIME_ROLLBACK_COMPLETE')
+  else
+  begin
+    LifecycleDetail := LifecycleDetail + #13#10 + '恢复未完成，恢复记录已保留：' + CleanupErrors;
+    Log('FOCUSTIME_ROLLBACK_INCOMPLETE: ' + CleanupErrors);
+  end;
 end;
 
 function SelectInstallDirectory(const Selected: String): Boolean;
@@ -276,7 +349,8 @@ begin
            ({#ClientFileCount} = 0) then
           LifecycleDetail := '客户端或服务文件释放不完整。请重新获取安装包。';
       end;
-      if (LifecycleDetail = '') and RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
+      if (LifecycleDetail = '') and RecoverUnfinishedInstallation and
+          RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
       begin
         if UserClientMode then UserPrepared := RunUserClient('Prepare')
         else if not Upgrade then LifecycleDetail := PinClient(PreparedDirectory);
@@ -299,13 +373,18 @@ begin
     end;
     if LifecycleDetail <> '' then Result := '无法开始安装。' + #13#10 + LifecycleDetail;
   finally
+    if Result <> '' then
+    begin
+      RollbackFailedInstallation;
+      Result := '无法开始安装。' + #13#10 + LifecycleDetail;
+    end;
     if (Result <> '') and not WizardSilent then InstallingPanel.Hide;
   end;
 end;
 
 procedure InstallService;
 begin
-  if CancelRequested then Abort;
+  if CancelRequested then begin RollbackFailedInstallation; Abort; end;
   Applying := True;
   try
     try
@@ -324,12 +403,16 @@ begin
   finally
     Applying := False;
   end;
-  if CancelRequested then Abort;
+  if CancelRequested then begin RollbackFailedInstallation; Abort; end;
   if not Applied then
   begin
     InstallFailed := True;
-    SuppressibleMsgBox('专注时光安装失败，正在恢复安装前的状态。' + #13#10 +
-      LifecycleDetail + #13#10 + '安装日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
+    if RollbackFailedInstallation then
+      SuppressibleMsgBox('专注时光安装失败，已完成安装回滚。' + #13#10 +
+        LifecycleDetail + #13#10 + '安装日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK)
+    else
+      SuppressibleMsgBox('专注时光安装失败，恢复尚未完成。' + #13#10 +
+        LifecycleDetail + #13#10 + '安装日志：' + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
     Abort;
   end;
   ShowClientProgress;
@@ -379,13 +462,7 @@ end;
 procedure DeinitializeSetup;
 begin
   if not Committed then
-  begin
-    if UserApplied and not RunUserClient('Rollback') then Log(LifecycleDetail);
-    if UserPrepared and not RunUserClient('Discard') then Log(LifecycleDetail);
-  end;
-  if not Upgrade then ReleaseClient;
-  if PreparingStarted and not Committed then
-    if not RunLifecycle('Rollback', TemporaryLifecycle, PreparedDirectory) then
+    if not RollbackFailedInstallation then
       SuppressibleMsgBox('安装清理未完成。请保存安装日志。' + #13#10 +
         LifecycleDetail + #13#10 + ExpandConstant('{log}'), mbError, MB_OK, IDOK);
   ReleaseClient;

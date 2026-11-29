@@ -120,4 +120,35 @@
     <Resource Include="Assets\font\SourceHanSerifCN-Medium-Subset.otf" />
     <Resource Include="Assets\font\WenKai-T1-Medium.ttf" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Keep archived artwork in source without embedding it in the application. -->
+    <Resource Remove="Assets\Images\focusPage\a02.png" />
+    <Resource Remove="Assets\Images\focusPage\a04.png" />
+    <Resource Remove="Assets\Images\focusPage\a05.png" />
+    <Resource Remove="Assets\Images\focusPage\a06.png" />
+    <Resource Remove="Assets\Images\focusPage\a07.png" />
+    <Resource Remove="Assets\Images\focusPage\dark01.png" />
+    <Resource Remove="Assets\Images\focusPage\dark02.png" />
+    <Resource Remove="Assets\Images\focusPage\focus_white.png" />
+    <Resource Remove="Assets\Images\focusPage\focus_white01.png" />
+    <Resource Remove="Assets\Images\focusPage\focus_dark.png" />
+    <Resource Remove="Assets\Images\focusPage\focus_dark01.png" />
+    <Resource Remove="Assets\Images\Illustrations\foucus_background02.png" />
+    <Resource Remove="Assets\Images\Illustrations\foucusOntheEnd_ribbon.png" />
+    <Resource Remove="Assets\Images\Illustrations\mubiao_tongji.png" />
+    <Resource Remove="Assets\Images\Illustrations\mubiao_wurenwu.png" />
+    <Resource Remove="Assets\Images\Illustrations\rili_beijing.png" />
+    <Resource Remove="Assets\Themes\Solid\Orange\foucus_background.png" />
+    <Resource Remove="Assets\Themes\Solid\Orange\foucusOntheEnd_ribbon.png" />
+  </ItemGroup>
+
+  <!-- WPF only timestamps retained resource files; removed items must invalidate its cache too. -->
+  <Target Name="InvalidateWpfResourcesOnProjectChange"
+          BeforeTargets="MainResourcesGeneration"
+          Inputs="$(MSBuildAllProjects)"
+          Outputs="$(IntermediateOutputPath)$(_ResourceNameInMainAssembly)"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(_ResourceNameInMainAssembly)' != ''">
+    <Delete Files="$(IntermediateOutputPath)$(_ResourceNameInMainAssembly)" />
+  </Target>
 </Project>

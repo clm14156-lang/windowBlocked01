@@ -244,8 +244,10 @@ foreach ($component in $components) {
     }
     $deps = Get-Content -LiteralPath (Join-Path $output "$component.deps.json") -Raw | ConvertFrom-Json
     $libraries = $deps.libraries.PSObject.Properties.Name
+    $requiresDesktopRuntime = $component -ne 'FocusApp.Service'
+    $hasDesktopRuntime = "runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64/$runtimeVersion" -in $libraries
     if ("runtimepack.Microsoft.NETCore.App.Runtime.win-x64/$runtimeVersion" -notin $libraries -or
-        "runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64/$runtimeVersion" -notin $libraries -or
+        ($hasDesktopRuntime -ne $requiresDesktopRuntime) -or
         'SQLitePCLRaw.lib.e_sqlite3/2.1.14' -notin $libraries) {
         throw "Unexpected runtime or SQLite versions in $component publish output."
     }

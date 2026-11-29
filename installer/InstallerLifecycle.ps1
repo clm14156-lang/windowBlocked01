@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Plan', 'Prepare', 'Verify', 'Install', 'Commit', 'Rollback', 'Uninstall')]
+    [ValidateSet('Plan', 'Prepare', 'Verify', 'Install', 'Commit', 'Rollback', 'Uninstall', 'Recover', 'CompleteRecovery')]
     [string]$Action,
     [Parameter(Mandatory)]
     [string]$InstallDirectory,
@@ -11,6 +11,7 @@ param(
     [version]$ReleaseVersion,
     [string]$ServiceScript,
     [string]$PayloadManifest,
+    [string]$RecoveryId,
     [long]$TemporaryBytes,
     [switch]$UserDeployment,
     [switch]$UpdateMembershipTrust,
@@ -33,6 +34,143 @@ $serviceBackup = Join-Path $TransactionDirectory 'service'
 $stagedService = Join-Path $TransactionDirectory 'service-staging'
 $stagedClient = Join-Path $TransactionDirectory 'client-staging'
 $dataProgress = Join-Path $TransactionDirectory 'data-maintenance.stage'
+
+# Only first-install, pre-data file copies are eligible for automatic recovery.
+# Keep the proof outside Inno's temporary directory; never execute an old helper.
+function Get-SetupRecoveryDirectory {
+    Join-Path (Get-FocusAppProgramFilesDirectory) 'FocusApp Setup Recovery'
+}
+
+function Read-SetupRecovery {
+    $directory = Get-SetupRecoveryDirectory
+    if (!(Test-FocusAppDirectoryPath $directory)) { return }
+    Assert-FocusAppInstallDirectory $directory
+    $path = Join-Path $directory 'pending.json'
+    if (![IO.File]::Exists($path)) { return }
+    if ((Get-Item -LiteralPath $path).Length -gt 4MB) { throw 'FOCUSTIME_RECOVERY_REQUIRED: Invalid recovery record size.' }
+    $record = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $id = [guid]::Empty
+    if ($record.Schema -ne 1 -or ![guid]::TryParseExact([string]$record.Id, 'N', [ref]$id) -or
+        $record.ServiceRoot -ne $serviceRoot) { throw 'FOCUSTIME_RECOVERY_REQUIRED: Invalid recovery record.' }
+    return $record
+}
+
+function Write-SetupRecovery($Record) {
+    $directory = Get-SetupRecoveryDirectory
+    Assert-FocusAppInstallParent $directory
+    if (!(Test-FocusAppDirectoryPath $directory)) {
+        # The verified Program Files parent already denies untrusted creation or
+        # replacement. Apply the explicit ACL before writing any recovery proof.
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+        Set-Acl -LiteralPath $directory -AclObject (Get-FocusAppProtectedDirectorySecurity)
+    }
+    Assert-FocusAppInstallDirectory $directory
+    $path = Join-Path $directory 'pending.json'
+    $temporary = Join-Path $directory 'pending.tmp'
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Record | ConvertTo-Json -Depth 8))
+    $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary, $path, [Management.Automation.Language.NullString]::Value) }
+    else { [IO.File]::Move($temporary, $path) }
+}
+
+function Clear-SetupRecovery([string]$Id) {
+    $record = Read-SetupRecovery
+    if (!$record) { return }
+    if ($record.Id -ne $Id) { throw 'FOCUSTIME_RECOVERY_REQUIRED: Recovery transaction changed.' }
+    $directory = Get-SetupRecoveryDirectory
+    # Delete the proof last. A failed cleanup must remain discoverable.
+    [IO.File]::Delete((Join-Path $directory 'data-maintenance.stage'))
+    [IO.File]::Delete((Join-Path $directory 'pending.json'))
+}
+
+function Start-SetupRecovery {
+    $record = Read-SetupRecovery
+    if ($record) {
+        if ($record.Root -ne $installRoot) { throw "FOCUSTIME_RECOVERY_REQUIRED: Repair the unfinished installation at $($record.Root)." }
+        # A full installer may still repair through the existing data-maintenance
+        # rules, but it must never reclassify an earlier uncertain phase as safe.
+        $record.AutoRecover = $false
+    } else {
+        if ($state.Upgrade -or $state.HadService -or $state.Recovering -or $state.TrustUpdateApproved) { return }
+        $files = @(Get-ChildItem -LiteralPath $stagedService -File -Recurse | ForEach-Object {
+            [pscustomobject]@{ Path=$_.FullName.Substring($stagedService.Length+1); Sha256=(Get-FileHash -LiteralPath $_.FullName).Hash }
+        })
+        $record = [pscustomobject]@{ Schema=1; Id=$state.UserTransaction; Root=$installRoot; ServiceRoot=$serviceRoot;
+            AutoRecover=$true; UserDeployment=[bool]$UserDeployment; Volume=$state.UserVolume;
+            CreatedServiceDirectory=[bool]$state.CreatedServiceDirectory; Files=$files }
+    }
+    Write-SetupRecovery $record
+    $state | Add-Member -NotePropertyName SetupRecoveryId -NotePropertyValue $record.Id -Force
+    $state | Export-Clixml -LiteralPath $journal
+    $script:dataProgress = Join-Path (Get-SetupRecoveryDirectory) 'data-maintenance.stage'
+    # Existing uncertain records are permanently ineligible even if a repair
+    # writes a new progress marker through the normal registration script.
+    [IO.File]::WriteAllText($dataProgress, 'NotStarted')
+}
+
+function Assert-SafeSetupRecovery($Record) {
+    $progress = Join-Path (Get-SetupRecoveryDirectory) 'data-maintenance.stage'
+    if (!$Record.AutoRecover -or ![IO.File]::Exists($progress) -or
+        [IO.File]::ReadAllText($progress).Trim() -ne 'NotStarted') {
+        throw 'FOCUSTIME_RECOVERY_REQUIRED: Data maintenance may have started; use the full installer to repair the original path.'
+    }
+    if ((Get-OwnedService) -or (Test-Path -LiteralPath $registryPath) -or
+        (Test-Path -LiteralPath $deploymentRegistryPath)) {
+        throw 'FOCUSTIME_RECOVERY_REQUIRED: An installation is registered; automatic file cleanup is not allowed.'
+    }
+    Assert-AllClientsClosed
+    if ($Record.UserDeployment -and (Get-FocusAppVolumeIdentity $Record.Root) -ne $Record.Volume) {
+        throw "FOCUSTIME_RECOVERY_REQUIRED: The original client volume is unavailable: $($Record.Root)"
+    }
+    if (!(Test-FocusAppDirectoryPath $serviceRoot)) { return }
+    Assert-FocusAppInstallDirectory $serviceRoot
+    $expected = @{}
+    $parents = @{}
+    foreach ($file in $Record.Files) {
+        $relative = [string]$file.Path
+        $full = [IO.Path]::GetFullPath((Join-Path $serviceRoot $relative))
+        if ($relative -notmatch '^[^:\/]+(?:\\[^:\/]+)*$' -or $relative -match '(?:^|\\)\.\.?(?:\\|$)' -or
+            !$full.StartsWith($serviceRoot+'\', [StringComparison]::OrdinalIgnoreCase) -or
+            $file.Sha256 -notmatch '^[0-9A-Fa-f]{64}$' -or $expected.ContainsKey($relative)) {
+            throw 'FOCUSTIME_RECOVERY_REQUIRED: Invalid recovery file inventory.'
+        }
+        $expected[$relative] = $file.Sha256
+        $parent = [IO.Path]::GetDirectoryName($relative)
+        while ($parent) { $parents[$parent]=$true; $parent=[IO.Path]::GetDirectoryName($parent) }
+    }
+    # Validate the entire remaining tree BEFORE removing any file. A partial copy
+    # or partial previous cleanup is fine; unknown/changed files are never adopted.
+    foreach ($item in Get-ChildItem -LiteralPath $serviceRoot -Force -Recurse) {
+        $relative = $item.FullName.Substring($serviceRoot.Length+1)
+        if ($item.PSIsContainer) {
+            if (!$parents.ContainsKey($relative)) { throw "FOCUSTIME_RECOVERY_REQUIRED: Unknown directory: $relative" }
+        } elseif (!$expected.ContainsKey($relative) -or (Get-FileHash -LiteralPath $item.FullName).Hash -ne $expected[$relative]) {
+            throw "FOCUSTIME_RECOVERY_REQUIRED: Unknown or changed file: $relative"
+        }
+    }
+}
+
+function Invoke-SetupRecovery {
+    $record = Read-SetupRecovery
+    if (!$record) { return }
+    if (!$record.AutoRecover -or ![IO.File]::Exists((Join-Path (Get-SetupRecoveryDirectory) 'data-maintenance.stage')) -or
+        [IO.File]::ReadAllText((Join-Path (Get-SetupRecoveryDirectory) 'data-maintenance.stage')).Trim() -ne 'NotStarted') {
+        if ($record.Root -ne $installRoot) { throw "FOCUSTIME_RECOVERY_REQUIRED: Repair the unfinished installation at $($record.Root)." }
+        [Console]::WriteLine('FOCUSTIME_RECOVERY_REPAIR_REQUIRED: Automatic cleanup skipped; normal full-installer repair checks remain required.')
+        return
+    }
+    Assert-SafeSetupRecovery $record
+    if (Test-FocusAppDirectoryPath $serviceRoot) {
+        Remove-PayloadFiles $serviceRoot @($record.Files | ForEach-Object { $_.Path })
+        if ($record.CreatedServiceDirectory -and !(Get-ChildItem -LiteralPath $serviceRoot -Force | Select-Object -First 1)) {
+            [IO.Directory]::Delete($serviceRoot)
+        }
+    }
+    [Console]::WriteLine('FOCUSTIME_RECOVERY_ID: '+$record.Id)
+    if ($record.UserDeployment) { [Console]::WriteLine('FOCUSTIME_RECOVERY_ROOT: '+$record.Root) }
+    [Console]::WriteLine('FOCUSTIME_RECOVERY_FILES_RESTORED')
+}
 
 function Invoke-StagedMembershipTrust([string]$TrustAction, [switch]$AllowConflict) {
     $executable = Join-Path $stagedService 'FocusApp.Service.exe'
@@ -122,6 +260,14 @@ function Assert-ClientsClosed {
     if ($clients.Count) {
         $detail = ($clients | ForEach-Object { "$($_.Name) PID=$($_.ProcessId) Session=$($_.SessionId) Path=$($_.ExecutablePath)" }) -join ' | '
         throw "FOCUSTIME_CLIENTS_RUNNING: $detail"
+    }
+}
+
+function Assert-AllClientsClosed {
+    $clients = @(Get-CimInstance Win32_Process -Filter "Name='FocusApp.Desktop.exe' OR Name='FocusApp.Agent.exe'")
+    if ($clients.Count) {
+        $detail = ($clients | ForEach-Object { "$($_.Name) PID=$($_.ProcessId) Session=$($_.SessionId) Path=$($_.ExecutablePath)" }) -join ' | '
+        throw "FOCUSTIME_CLIENTS_RUNNING: Save and exit all clients, including development builds. $detail"
     }
 }
 
@@ -476,11 +622,31 @@ try {
     $clientDeployment = Get-ItemProperty -LiteralPath $deploymentRegistryPath -ErrorAction SilentlyContinue
     $servicePath = '"' + (Join-Path $serviceRoot 'FocusApp.Service.exe') + '"'
     $legacyServicePath = $null
+    if ($Action -eq 'Recover') { Invoke-SetupRecovery; exit 0 }
+    if ($Action -eq 'CompleteRecovery') {
+        $pending = Read-SetupRecovery
+        if ($pending) {
+            if ($pending.Id -ne $RecoveryId) { throw 'FOCUSTIME_RECOVERY_REQUIRED: Recovery transaction changed.' }
+            Assert-SafeSetupRecovery $pending
+            if ((Test-FocusAppDirectoryPath $serviceRoot) -and (Get-ChildItem -LiteralPath $serviceRoot -Force | Select-Object -First 1)) {
+                throw 'FOCUSTIME_RECOVERY_REQUIRED: Program file recovery has not completed.'
+            }
+            Clear-SetupRecovery $pending.Id
+        }
+        [Console]::WriteLine('FOCUSTIME_RECOVERY_COMPLETE')
+        exit 0
+    }
     if ($Action -in 'Verify', 'Install', 'Commit', 'Rollback') {
         $state = Import-Clixml -LiteralPath $journal
         if ($state.Root -ne $installRoot) { throw 'Installation transaction directory mismatch.' }
         if ([bool]$state.UserDeployment -ne [bool]$UserDeployment) { throw 'Client deployment mode changed during installation.' }
         $legacyServicePath = $state.PreviousServicePath
+        if ($state.SetupRecoveryId) {
+            $pending = Read-SetupRecovery
+            if ($pending -and $pending.Id -eq $state.SetupRecoveryId) {
+                $dataProgress = Join-Path (Get-SetupRecoveryDirectory) 'data-maintenance.stage'
+            }
+        }
     }
     switch ($Action) {
         'Plan' {
@@ -496,8 +662,16 @@ try {
             $useUserDeployment = $true
             try {
                 $exists = Test-FocusAppDirectoryPath $installRoot
+                $onlyPendingStage = $false
+                if (!$installedPath -and $exists) {
+                    $pending = Read-SetupRecovery
+                    $entries = @(Get-ChildItem -LiteralPath $installRoot -Force)
+                    $onlyPendingStage = $pending -and $pending.AutoRecover -and $pending.UserDeployment -and
+                        $pending.Root -eq $installRoot -and $entries.Count -eq 1 -and
+                        $entries[0].PSIsContainer -and $entries[0].Name -eq ('.FocusTime-stage-'+$pending.Id)
+                }
                 if (!$installedPath -and !$selectedDrive -and $exists -and
-                    (Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
+                    !$onlyPendingStage -and (Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1)) {
                     $installRoot = Join-Path $installRoot 'FocusApp'
                     $null = Test-FocusAppDirectoryPath $installRoot
                 }
@@ -516,6 +690,7 @@ try {
             [Console]::WriteLine('FOCUSTIME_TARGET: ' + $installRoot)
         }
         'Prepare' {
+            Assert-AllClientsClosed
             if (!$UserDeployment) { Assert-FocusAppInstallParent $installRoot -ClientAncestors }
             Assert-ClientsClosed
             $registration = Get-ItemProperty -LiteralPath $registryPath -ErrorAction SilentlyContinue
@@ -608,6 +783,8 @@ try {
                 } else { $null }
                 MaintenanceStarted = $false
                 StagedClientApplied = $false
+                UserTransaction = [guid]::NewGuid().ToString('N')
+                UserVolume = $null
             }
             $state | Export-Clixml -LiteralPath $journal
             if (!$upgrade -and !$UserDeployment) {
@@ -631,7 +808,9 @@ try {
                     Set-Acl -LiteralPath $stage -AclObject (Get-FocusAppProtectedDirectorySecurity)
                 }
                 [Console]::WriteLine('FOCUSTIME_USER_VOLUME: ' + $volumeIdentity)
-                [Console]::WriteLine('FOCUSTIME_USER_TRANSACTION: ' + [guid]::NewGuid().ToString('N'))
+                $state.UserVolume = $volumeIdentity
+                $state | Export-Clixml -LiteralPath $journal
+                [Console]::WriteLine('FOCUSTIME_USER_TRANSACTION: ' + $state.UserTransaction)
             }
         }
         'Verify' {
@@ -644,12 +823,13 @@ try {
             Invoke-StagedMembershipTrust 'check' -AllowConflict:$UpdateMembershipTrust
             $state.TrustUpdateApproved = [bool]$UpdateMembershipTrust
             Invoke-StagedDataPreflight
-            Assert-ClientsClosed
+            Assert-AllClientsClosed
             $state.MaintenanceStarted = $true
             $state | Export-Clixml -LiteralPath $journal
             Stop-OwnedServiceForMaintenance
         }
         'Install' {
+            Assert-AllClientsClosed
             if (!$UserDeployment) { Assert-FocusAppInstallDirectory $installRoot -Client }
             Assert-FocusAppInstallDirectory $serviceRoot
             try {
@@ -669,6 +849,7 @@ try {
                     $runtimeFiles | ForEach-Object { 'ClientRuntime\' + $_ } |
                         Add-Content -LiteralPath (Join-Path $stagedService $manifestName) -Encoding UTF8
                 }
+                Start-SetupRecovery
                 Copy-InstallTree $stagedService $serviceRoot
                 if ($state.TrustUpdateApproved) { Invoke-StagedMembershipTrust 'update' }
                 else { Invoke-StagedMembershipTrust 'check' }
@@ -702,6 +883,7 @@ try {
                     [IO.File]::Delete([IO.Path]::ChangeExtension($state.LegacyUninstaller, $extension))
                 }
             }
+            if ($state.SetupRecoveryId) { Clear-SetupRecovery $state.SetupRecoveryId }
         }
         'Rollback' {
             $trustRollbackFailure = $null
@@ -711,7 +893,7 @@ try {
             }
             if ($state.MaintenanceStarted) { Stop-AndRestoreService $state }
             $stagedManifest = Join-Path $stagedService $manifestName
-            if ($state.MaintenanceStarted -and [IO.File]::Exists($stagedManifest)) {
+            if ($state.MaintenanceStarted -and [IO.File]::Exists($stagedManifest) -and (Test-FocusAppDirectoryPath $serviceRoot)) {
                 Assert-FocusAppInstallDirectory $serviceRoot
                 $newServiceFiles = @(Get-PayloadFiles $stagedManifest | Where-Object { $_ -notin $state.PreviousServiceFiles })
                 if (![IO.Directory]::Exists($serviceBackup)) { $newServiceFiles += $manifestName }
@@ -772,6 +954,12 @@ try {
                 }
             }
             if ($trustRollbackFailure) { throw $trustRollbackFailure }
+            if ($state.SetupRecoveryId -and !(Test-DataMaintenanceMayHaveChanged $state)) {
+                # Inno clears this only after its original-user cleanup also
+                # succeeds. Otherwise the next installer can finish Discard.
+                [Console]::WriteLine('FOCUSTIME_RECOVERY_ID: '+$state.SetupRecoveryId)
+            }
+            [Console]::WriteLine('FOCUSTIME_ROLLBACK_COMPLETE')
         }
         'Uninstall' {
             $files = @(Get-UninstallServiceFiles)

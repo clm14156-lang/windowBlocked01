@@ -8,5 +8,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <NuGetAuditMode>all</NuGetAuditMode>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- Product UI is Simplified Chinese; other UI cultures retain neutral framework fallback. -->
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
 </Project>

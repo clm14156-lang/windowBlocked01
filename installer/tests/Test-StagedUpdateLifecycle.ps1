@@ -18,7 +18,10 @@ function Get-Branch([string]$Name) {
 }
 function Assert-FocusAppInstallDirectory { }
 function Assert-FocusAppPlainDirectory([string]$Path) { return [IO.Directory]::Exists($Path) }
+function Test-FocusAppDirectoryPath([string]$Path) { return [IO.Directory]::Exists($Path) }
 function Invoke-StagedMembershipTrust { }
+function Assert-AllClientsClosed { }
+function Start-SetupRecovery { }
 function Stop-OwnedServiceForMaintenance { }
 function Stop-AndRestoreService { }
 function Confirm-ServiceReady { if ($script:failReady) { throw 'simulated service readiness failure' } }
@@ -72,6 +75,18 @@ try {
     try { & (Get-Branch 'Install'); throw 'Expected baseline rejection.' }
     catch { if ($_.Exception.Message -notlike 'Staged updates require*') { throw } }
     'PASS missing installation baseline cannot use the staged update entry'
+    # A first-install rollback may already have removed its newly created service
+    # directory before an exit callback retries another cleanup step.
+    $resolvedBackup=[IO.Path]::GetFullPath($serviceBackup)
+    if (!$resolvedBackup.StartsWith($fixture+'\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected fixture backup path.' }
+    [IO.Directory]::Delete($resolvedBackup,$true)
+    $state.PreviousServiceFiles=@();$state.CreatedServiceDirectory=$true
+    & (Get-Branch 'Rollback')
+    & (Get-Branch 'Rollback')
+    if ([IO.Directory]::Exists($serviceRoot) -or [IO.File]::ReadAllText((Join-Path $installRoot 'program.dll')) -ne 'old') {
+        throw 'Repeated first-install cleanup changed unrelated client files.'
+    }
+    'PASS repeated first-install rollback tolerates its already-removed service directory'
 } finally {
     $resolved=[IO.Path]::GetFullPath($fixture)
     if (!$resolved.StartsWith($base.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected cleanup path.' }
