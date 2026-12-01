@@ -356,6 +356,15 @@ public sealed class StatisticsOverviewViewModel : INotifyPropertyChanged
     }
 
     public bool IsLoggedIn => _isLoggedIn;
+    public bool IsGuest => !IsLoggedIn;
+    public string CalendarLockedTitle => IsGuest ? "登录后查看专注详情" : "解锁完整专注详情";
+    public string CalendarLockedDescription => IsGuest ? "登录后可查看每日专注记录、全天时间轴与专注任务信息" : "开通 VIP 后，可查看更完整的专注分析与记录";
+    public string GoalLockedTitle => IsGuest ? "登录后查看目标详情" : "解锁完整目标详情";
+    public string GoalLockedDescription => IsGuest ? "登录后可查看目标进度、投入时间、专注记录、历史任务等信息" : "开通 VIP 后，可查看更完整的目标分析与专注记录";
+    public string GoalEmptyTitle => IsGuest ? "登录后同步目标" : "暂无目标";
+    public string GoalEmptyDescription => IsGuest ? "登录后可查看目标详情、\n同步已创建的目标" : "还没有创建任何目标\n现在就开始吧！";
+    public bool IsGoalListEmptyVisible => IsGuest || IsGoalCreationGuideVisible;
+    public bool IsGoalAddVisible => IsLoggedIn && !IsGoalCreationGuideVisible;
     internal Func<bool>? RequestAccountAccess { get; set; }
 
     internal void ClearAccountData()
@@ -417,10 +426,18 @@ public sealed class StatisticsOverviewViewModel : INotifyPropertyChanged
         _isLoggedIn = isLoggedIn;
         _isVip = isVip;
         _isMembershipLoaded = isMembershipLoaded;
+        Overview.SetUserAccess(isLoggedIn);
 
         if (loggedInChanged)
         {
-            OnPropertyChanged(nameof(IsLoggedIn));
+            if (IsGuest)
+            {
+                IsGoalListMenuOpen = false;
+                CloseCreateGoalDialog();
+                IsDailyFocusRecordVipGuideOpen = false;
+                IsGoalInvestmentDetailsVipGuideOpen = false;
+            }
+            OnPropertyChanged(string.Empty);
         }
 
         if (vipChanged)
@@ -550,6 +567,8 @@ public sealed class StatisticsOverviewViewModel : INotifyPropertyChanged
 
     private void NotifyGoalGuideVisibility()
     {
+        OnPropertyChanged(nameof(IsGoalListEmptyVisible));
+        OnPropertyChanged(nameof(IsGoalAddVisible));
         OnPropertyChanged(nameof(IsGoalCreationGuideVisible));
         OnPropertyChanged(nameof(IsGoalMembershipReady));
         OnPropertyChanged(nameof(IsGoalFirstCreationGuideVisible));
@@ -847,21 +866,21 @@ public sealed class StatisticsOverviewViewModel : INotifyPropertyChanged
     // Calendar summary values are exposed as separate runs so the numeric values
     // and Chinese units can share one baseline while keeping the requested type
     // hierarchy. These are derived from the existing monthly aggregate only.
-    public string MonthlyTotalHoursValueDisplay => MonthlyTotalMinutes >= 60
+    public string MonthlyTotalHoursValueDisplay => IsGuest ? string.Empty : MonthlyTotalMinutes >= 60
         ? (MonthlyTotalMinutes / 60).ToString()
         : string.Empty;
 
-    public string MonthlyTotalHoursUnitDisplay => MonthlyTotalMinutes >= 60 ? "小时" : string.Empty;
+    public string MonthlyTotalHoursUnitDisplay => IsLoggedIn && MonthlyTotalMinutes >= 60 ? "小时" : string.Empty;
 
-    public string MonthlyTotalMinutesValueDisplay => MonthlyTotalMinutes == 0 || MonthlyTotalMinutes < 60 || MonthlyTotalMinutes % 60 > 0
+    public string MonthlyTotalMinutesValueDisplay => IsGuest ? "--" : MonthlyTotalMinutes == 0 || MonthlyTotalMinutes < 60 || MonthlyTotalMinutes % 60 > 0
         ? (MonthlyTotalMinutes % 60).ToString()
         : string.Empty;
 
-    public string MonthlyTotalMinutesUnitDisplay => MonthlyTotalMinutes == 0 || MonthlyTotalMinutes < 60 || MonthlyTotalMinutes % 60 > 0
+    public string MonthlyTotalMinutesUnitDisplay => IsGuest || MonthlyTotalMinutes == 0 || MonthlyTotalMinutes < 60 || MonthlyTotalMinutes % 60 > 0
         ? "分钟"
         : string.Empty;
 
-    public string MonthlyFocusDaysValueDisplay => MonthlyFocusDays.ToString();
+    public string MonthlyFocusDaysValueDisplay => IsGuest ? "--" : MonthlyFocusDays.ToString();
 
     public string MonthlyFocusDaysUnitDisplay => "天";
 

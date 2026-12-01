@@ -11,6 +11,7 @@
             <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/FocusApp.Desktop;component/Resources/PoptipStyles.xaml"/><ResourceDictionary Source="/FocusApp.Desktop;component/Resources/StatisticsScrollStyles.xaml"/><ResourceDictionary Source="/FocusApp.Desktop;component/Resources/StatisticsTypography.xaml"/></ResourceDictionary.MergedDictionaries>
             <Style TargetType="ScrollBar" BasedOn="{StaticResource StatisticsThinScrollBarStyle}"/>
             <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
+            <Geometry x:Key="OverviewGuestLockGeometry">M 9,17 L 9,11 C 9,2 25,2 25,11 L 25,17 M 7,17 L 27,17 Q 30,17 30,20 L 30,34 Q 30,37 27,37 L 7,37 Q 4,37 4,34 L 4,20 Q 4,17 7,17 Z</Geometry>
             <Style x:Key="OverviewCard" TargetType="Border">
                 <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#EAF0F6"/>
                 <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="14"/>
@@ -117,7 +118,7 @@
                                 <Grid.Resources><Style TargetType="Ellipse"><Setter Property="Fill" Value="{x:Null}"/><Setter Property="Stroke" Value="#2AC78D"/><Setter Property="StrokeThickness" Value="1.8"/></Style><Style TargetType="Path"><Setter Property="Fill" Value="{x:Null}"/><Setter Property="Stroke" Value="#2AC78D"/><Setter Property="StrokeThickness" Value="1.8"/><Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/><Setter Property="StrokeLineJoin" Value="Round"/></Style></Grid.Resources>
                                 <Ellipse Margin="2"/><Path Data="M 7,15 L 12,20 L 22,9"/>
                             </Grid>
-                            <Grid Grid.Column="2"><Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition/></Grid.RowDefinitions><StackPanel Orientation="Horizontal"><TextBlock Text="完成任务" Style="{StaticResource OverviewMetricLabel}"/></StackPanel><TextBlock x:Name="OverviewCompletedCount" Grid.Row="1" Style="{StaticResource StatisticsBodyTextStyle}" VerticalAlignment="Bottom"><Run Text="{Binding CompletedTaskCount, Mode=OneWay}" Style="{StaticResource OverviewNumber}"/><Run Text=" 项" Style="{StaticResource OverviewUnit}"/></TextBlock></Grid>
+                            <Grid Grid.Column="2"><Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition/></Grid.RowDefinitions><StackPanel Orientation="Horizontal"><TextBlock Text="完成任务" Style="{StaticResource OverviewMetricLabel}"/></StackPanel><TextBlock x:Name="OverviewCompletedCount" Grid.Row="1" Style="{StaticResource StatisticsBodyTextStyle}" VerticalAlignment="Bottom"><Run Text="{Binding CompletedTaskCountDisplay, Mode=OneWay}" Style="{StaticResource OverviewNumber}"/><Run Text=" 项" Style="{StaticResource OverviewUnit}"/></TextBlock></Grid>
                         </Grid>
                     </Border>
                     <Border x:Name="OverviewDaysCard" Grid.Column="4" Style="{StaticResource OverviewCard}">
@@ -126,7 +127,7 @@
                                 <Grid.Resources><Style TargetType="Ellipse"><Setter Property="Fill" Value="{x:Null}"/><Setter Property="Stroke" Value="#2788FA"/><Setter Property="StrokeThickness" Value="1.8"/></Style><Style TargetType="Path"><Setter Property="Fill" Value="{x:Null}"/><Setter Property="Stroke" Value="#2788FA"/><Setter Property="StrokeThickness" Value="1.8"/><Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/><Setter Property="StrokeLineJoin" Value="Round"/></Style></Grid.Resources>
                                 <Path Data="M 4,26 L 4,17 M 11,26 L 11,10 M 18,26 L 18,3 M 25,26 L 25,12"/>
                             </Grid>
-                            <Grid Grid.Column="2"><Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition/></Grid.RowDefinitions><StackPanel Orientation="Horizontal"><TextBlock Text="专注天数" Style="{StaticResource OverviewMetricLabel}"/></StackPanel><TextBlock x:Name="OverviewFocusDays" Grid.Row="1" Style="{StaticResource StatisticsBodyTextStyle}" VerticalAlignment="Bottom"><Run Text="{Binding FocusDayCount, Mode=OneWay}" Style="{StaticResource OverviewNumber}"/><Run Text=" 天" Style="{StaticResource OverviewUnit}"/></TextBlock></Grid>
+                            <Grid Grid.Column="2"><Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition/></Grid.RowDefinitions><StackPanel Orientation="Horizontal"><TextBlock Text="专注天数" Style="{StaticResource OverviewMetricLabel}"/></StackPanel><TextBlock x:Name="OverviewFocusDays" Grid.Row="1" Style="{StaticResource StatisticsBodyTextStyle}" VerticalAlignment="Bottom"><Run Text="{Binding FocusDayCountDisplay, Mode=OneWay}" Style="{StaticResource OverviewNumber}"/><Run Text=" 天" Style="{StaticResource OverviewUnit}"/></TextBlock></Grid>
                         </Grid>
                     </Border>
                 </Grid>
@@ -142,6 +143,15 @@
                                 <RadioButton x:Name="AnnualWeekGroupingButton" Content="按周" GroupName="AnnualChartGrouping" Style="{StaticResource AnnualChartGroupingButton}" IsChecked="{Binding IsAnnualWeekly, Mode=TwoWay}" AutomationProperties.Name="全年专注时长按周展示"/>
                             </StackPanel>
                         </Grid>
+                        <!-- Guest-only decoration: no data, hit testing, or tooltip participation. -->
+                        <Viewbox x:Name="GuestWaveDecoration" Grid.Row="2" Margin="42,16,12,48" Stretch="Fill" IsHitTestVisible="False" Visibility="{Binding IsGuest, Converter={StaticResource VisibleWhenTrue}}">
+                            <Canvas Width="760" Height="160">
+                                <Path Data="M 0,118 C 46,104 65,99 109,111 S 162,123 209,90 S 278,70 319,101 S 378,103 420,86 S 478,90 510,103 S 572,60 621,85 S 699,125 760,109 L 760,160 L 0,160 Z">
+                                    <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#12FF9B50" Offset="0"/><GradientStop Color="#00FFD2AE" Offset="1"/></LinearGradientBrush></Path.Fill>
+                                </Path>
+                                <Path Data="M 0,128 C 65,139 100,111 155,127 S 234,148 284,112 S 348,100 396,121 S 475,107 522,118 S 612,137 663,102 S 728,115 760,122 L 760,160 L 0,160 Z" Fill="#07AAB9D3"/>
+                            </Canvas>
+                        </Viewbox>
                         <views:OverviewFocusChart x:Name="FocusChart" Grid.Row="2" Model="{Binding}" AutomationProperties.Name="周期专注时长柱状图"/>
                     </Grid>
                 </Border>
@@ -149,13 +159,33 @@
                     <Grid><Grid.RowDefinitions><RowDefinition Height="22"/><RowDefinition/></Grid.RowDefinitions><TextBlock Text="时间分布" Style="{StaticResource OverviewHeading}"/>
                         <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="246"/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <Grid x:Name="DistributionRingRegion" MaxWidth="216" MaxHeight="194">
-                                <views:FocusDistributionChart x:Name="DistributionChart" Model="{Binding}" AutomationProperties.Name="目标时间分布环形图"/>
-                                <StackPanel x:Name="DistributionCenter" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <views:FocusDistributionChart x:Name="DistributionChart" Visibility="{Binding IsLoggedIn, Converter={StaticResource VisibleWhenTrue}}" Model="{Binding}" AutomationProperties.Name="目标时间分布环形图"/>
+                                <StackPanel x:Name="DistributionCenter" Visibility="{Binding IsLoggedIn, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                                     <Viewbox MaxWidth="96" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center">
                                         <TextBlock x:Name="DistributionCenterValue" Style="{StaticResource StatisticsBodyTextStyle}"><Run Text="{Binding DonutValue, Mode=OneWay}" Style="{StaticResource OverviewNumber}" FontWeight="SemiBold"/><Run Text="{Binding DonutUnit, Mode=OneWay}" Style="{StaticResource OverviewUnit}"/></TextBlock>
                                     </Viewbox>
                                     <TextBlock Text="{Binding DonutRemainder}" Visibility="{Binding HasDonutRemainder, Converter={StaticResource VisibleWhenTrue}}" Style="{StaticResource OverviewNumericSecondary}" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                                 </StackPanel>
+
+                                <Grid x:Name="DistributionLoginCenter" IsHitTestVisible="False" Visibility="{Binding IsGuest, Converter={StaticResource VisibleWhenTrue}}">
+                                    <Viewbox x:Name="GuestDistributionRing" MaxWidth="165" MaxHeight="165" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
+                                        <Canvas Width="168" Height="168">
+                                            <Ellipse Canvas.Left="27" Canvas.Top="151" Width="114" Height="5" Fill="#106C85A6"><Ellipse.Effect><BlurEffect Radius="5"/></Ellipse.Effect></Ellipse>
+                                            <Ellipse Canvas.Left="10" Canvas.Top="6" Width="148" Height="148" Stroke="#EEF1F7" StrokeThickness="1" Fill="#FAFBFE"/>
+                                            <Path Data="M 84,19 A 62,62 0 0 1 123.85,33.5" Stroke="#FFE4CD" StrokeThickness="26"/>
+                                            <Path Data="M 123.85,33.5 A 62,62 0 0 1 145.06,91.77" Stroke="#FFF0E7" StrokeThickness="26"/>
+                                            <Path Data="M 145.06,91.77 A 62,62 0 0 1 44.15,128.5" Stroke="#E9EEF8" StrokeThickness="26"/>
+                                            <Path Data="M 44.15,128.5 A 62,62 0 0 1 30.31,50" Stroke="#E2E8F2" StrokeThickness="26"/>
+                                            <Path Data="M 30.31,50 A 62,62 0 0 1 84,19" Stroke="#EEF1F7" StrokeThickness="26"/>
+                                            <Ellipse Canvas.Left="35" Canvas.Top="32" Width="98" Height="98" Stroke="#FFFFFF" StrokeThickness="1.2">
+                                                <Ellipse.Fill><RadialGradientBrush><GradientStop Color="White"/><GradientStop Color="#FAFBFE" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
+                                            </Ellipse>
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock x:Name="GuestDistributionValue" Text="--" Style="{StaticResource StatisticsBodyTextStyle}"
+                                               FontFamily="{DynamicResource FontFamilyNumeric}" FontSize="{DynamicResource StatisticsMetricFontSize}" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource StatisticsPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-3,0,0"/>
+                                </Grid>
                             </Grid>
                             <Grid Grid.Column="1" Margin="5,0,0,0">
                                 <ScrollViewer x:Name="DistributionScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="{Binding HasDistribution, Converter={StaticResource VisibleWhenTrue}}" ScrollChanged="OverviewScroll_ScrollChanged">
@@ -173,8 +203,20 @@
                                         </DataTemplate></ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                 </ScrollViewer>
+                                <Border x:Name="GuestDistributionDivider" Width="1" Height="116" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource BorderPrimary}" Visibility="{Binding IsGuest, Converter={StaticResource VisibleWhenTrue}}" IsHitTestVisible="False"/>
+                                <Grid x:Name="DistributionLoginGuide" Margin="24,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding IsGuest, Converter={StaticResource VisibleWhenTrue}}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Border x:Name="DistributionLoginLockBadge" Width="54" Height="54" CornerRadius="18" Margin="0,0,14,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                                        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#FFF5EC"/><GradientStop Color="#FFE8D8" Offset="1"/></LinearGradientBrush></Border.Background>
+                                        <Path Data="{StaticResource OverviewGuestLockGeometry}" Width="23" Height="30" Stretch="Uniform" Stroke="{DynamicResource AccentPrimary}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="登录后查看时间分布" Style="{StaticResource StatisticsPageTitleTextStyle}"/>
+                                        <TextBlock Text="了解您的专注时间结构与分布情况" Style="{StaticResource StatisticsAuxiliaryTextStyle}" Margin="0,7,0,0"/>
+                                    </StackPanel>
+                                </Grid>
                                 <StackPanel x:Name="DistributionEmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding HasDistribution}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
+                                    <StackPanel.Style><Style TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding HasDistribution}" Value="False"/><Condition Binding="{Binding IsLoggedIn}" Value="True"/></MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers></Style></StackPanel.Style>
                                     <TextBlock Text="本周期暂无专注记录" Style="{StaticResource StatisticsMetricLabelStyle}" HorizontalAlignment="Center"/>
                                     <TextBlock Text="开始专注，记录每一次投入" Style="{StaticResource StatisticsAuxiliaryTextStyle}" Margin="0,7,0,0" HorizontalAlignment="Center"/>
                                 </StackPanel>

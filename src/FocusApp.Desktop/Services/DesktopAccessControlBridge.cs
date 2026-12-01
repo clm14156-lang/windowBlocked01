@@ -47,8 +47,8 @@ public sealed class DesktopAccessControlBridge : IDisposable
         await _ruleSaveGate.WaitAsync(token);
         try
         {
-            if (!_connection.IsAccountReady || account != _connection.AccountSession)
-                throw new IpcConnectionException("本地账号尚未就绪，请重新保存网站。");
+            if (!_connection.IsRuleScopeReady || account != _connection.AccountSession)
+                throw new IpcConnectionException("本地规则尚未就绪，请重新保存网站。");
             var result = await _connection.ReplaceWebsiteRulesAsync(new([]) { Changes = [new(rule.Id, rule)], ExpectedAccountSession = account },
                 token, requestId: rule.Id);
             if (account != _connection.AccountSession || result.State.AccountSession != account)
@@ -256,7 +256,7 @@ public sealed class DesktopAccessControlBridge : IDisposable
 
     private async Task PersistRulesAsync(CancellationToken cancellationToken)
     {
-        if (!_connection.IsAccountReady) return;
+        if (!_connection.IsRuleScopeReady) return;
         var account = _connection.AccountSession;
         if (!_connection.IsConnected)
         {
@@ -266,7 +266,7 @@ public sealed class DesktopAccessControlBridge : IDisposable
         await _ruleSaveGate.WaitAsync(cancellationToken);
         try
         {
-            if (account != _connection.AccountSession || !_connection.IsAccountReady) return;
+            if (account != _connection.AccountSession || !_connection.IsRuleScopeReady) return;
             var persistedState = _connection.State;
             var websites = CaptureWebsiteRules();
             var websitesChanged = _connection.UsesAccountIsolation

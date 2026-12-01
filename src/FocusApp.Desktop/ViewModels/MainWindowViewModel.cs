@@ -143,11 +143,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         HomePage.FocusSession.PropertyChanged += FocusSession_PropertyChanged;
         StatisticsPage.GoalChanged += StatisticsPage_GoalChanged;
         StatisticsPage.RequestAccountAccess = RequestAccountAccess;
-        BlockingPage.RequestAccountAccess = RequestAccountAccess;
+        BlockingPage.RequestAccountAccess = () => !_isLoggingOut && (!IsLoggedIn || RequestAccountAccess());
         BlockingPage.RequestMembership = OpenMembershipUpgrade;
         BlockingPage.WebsiteSaveFailed += message =>
             SettingsPage.ShowRuleCreationFailureToast("网站添加或编辑失败", message);
-        HomePage.RequestAccountAccess = RequestAccountAccess;
+        HomePage.RequestAccountAccess = () => !_isLoggingOut && (!IsLoggedIn || RequestAccountAccess());
         StatisticsPage.SetGoalDeletionHandler(DeleteStatisticsGoalAsync);
         StatisticsPage.GoalCompletedTasks.MutationHandler = MutateCompletedTaskAsync;
         StateCoordinator = new FocusStateCoordinator(HomePage, SettingsPage, BlockingPage, StatisticsPage);
@@ -1170,11 +1170,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async void FocusSession_CompletionRecorded(object? sender, FocusSessionCompletedEventArgs e)
     {
         var saveStatus=HomePage.FocusSession.CompletionRecordStatus;
+        if (!HomePage.FocusSession.ShouldRecordHistory && !e.Record.IsForcedMode)
+        {
+            saveStatus.Clear();
+            // Only the running checkpoint existed. Discard it without creating a history/outbox row.
+            FocusSession_FocusDiscarded(sender, EventArgs.Empty);
+        }
         if(e.Record.IsForcedMode)
             saveStatus.Track(HomePage.FocusSession.AuthoritativeSessionId??Guid.NewGuid(),
                 HomePage.FocusSession.AuthoritativeSessionId is not null&&ServiceConnection is not null);
-        else if(ServiceConnection is null)saveStatus.Track(Guid.NewGuid());
-        if (!e.Record.IsForcedMode && ServiceConnection is not null)
+        else if(ServiceConnection is null && HomePage.FocusSession.ShouldRecordHistory)saveStatus.Track(Guid.NewGuid());
+        if (!e.Record.IsForcedMode && HomePage.FocusSession.ShouldRecordHistory && ServiceConnection is not null)
         {
             var completedSessionId = _normalFocusSessionId ?? Guid.NewGuid();
             saveStatus.Track(completedSessionId);
@@ -1354,6 +1360,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async void FocusSession_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         var focus = HomePage.FocusSession;
+        if (e.PropertyName == nameof(FocusSessionViewModel.Stage) && focus.IsPreparing)
+            focus.ShouldRecordHistory = focus.IsForcedModeActive || IsLoggedIn;
         if (_pendingLocalSessionEnd && !_preparingSessionEnd && (!focus.IsActive || focus.IsCompleted) && !HasUnfinishedForcedFocus)
             await FinishDeferredSessionEndAsync();
         if (ServiceConnection is null || focus.IsForcedModeActive || _pendingLocalSessionEnd) return;
@@ -1481,6 +1489,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             _normalFocusSessionId = resumed.SessionId;
             _normalFocusStartedAtUtc = resumed.FocusStartedAtUtc;
             _normalFocusBindingId = connection.CloudBindingId;
+            HomePage.FocusSession.ShouldRecordHistory = IsLoggedIn;
             HomePage.FocusSession.ResumeOrdinarySession(resumed, target);
             _focusCheckpointTimer.Start();
             return true;

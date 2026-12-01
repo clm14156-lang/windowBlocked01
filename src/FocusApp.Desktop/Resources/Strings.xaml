@@ -8,6 +8,7 @@
     <system:String x:Key="FocusRecordSavedLocal">已保存到本地</system:String>
     <system:String x:Key="HomeCloudDisconnectedTitle">未连接云端</system:String>
     <system:String x:Key="HomeCloudDisconnectedDescription">无法连接网络，记录将保存在本地，恢复后自动同步</system:String>
+    <system:String x:Key="HomeGuestCloudDisconnectedDescription">无法连接网络，可继续专注；未登录时不保存专注记录</system:String>
     <system:String x:Key="BlockedAccessNotificationTitle">访问已被阻止</system:String>
     <system:String x:Key="BlockedAccessNotificationBrandName">专注时光</system:String>
     <system:String x:Key="BlockedAccessNotificationFocusPrefix">专注期间，</system:String>

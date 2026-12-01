@@ -6,9 +6,18 @@ namespace FocusApp.Desktop.Views;
 /// <summary>Positions the complete scene artwork around its foreground hill, independently of the UI.</summary>
 public sealed class FocusSceneBackgroundPanel : Panel
 {
-    // a1/a2/a3 and dark_background02 share the foreground arc's apex near source pixel x=800.
-    // Centering the bitmap itself leaves this landmark to the right of the viewport center.
-    private const double GroundCenterX = 800d / 1448d;
+    // Each theme positions its own foreground landmark without moving other UI.
+    public static readonly DependencyProperty HorizontalAnchorProperty = DependencyProperty.Register(
+        nameof(HorizontalAnchor), typeof(double), typeof(FocusSceneBackgroundPanel),
+        new FrameworkPropertyMetadata(800d / 1448d,
+            FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsArrange),
+        value => value is double anchor && double.IsFinite(anchor) && anchor > 0 && anchor < 1);
+
+    public double HorizontalAnchor
+    {
+        get => (double)GetValue(HorizontalAnchorProperty);
+        set => SetValue(HorizontalAnchorProperty, value);
+    }
 
     public FocusSceneBackgroundPanel() => ClipToBounds = true;
 
@@ -36,10 +45,11 @@ public sealed class FocusSceneBackgroundPanel : Panel
 
         // Retain one uniform scale. On wider windows, allow enough overscan to move the
         // off-center landmark to the middle while still covering both viewport edges.
+        var anchor = HorizontalAnchor;
         var scale = Math.Max(viewport.Height / source.Height,
-            viewport.Width / (2 * (1 - GroundCenterX) * source.Width));
+            viewport.Width / (2 * Math.Min(anchor, 1 - anchor) * source.Width));
         var width = source.Width * scale;
         var height = source.Height * scale;
-        return new Rect(viewport.Width / 2 - GroundCenterX * width, viewport.Height - height, width, height);
+        return new Rect(viewport.Width / 2 - anchor * width, viewport.Height - height, width, height);
     }
 }

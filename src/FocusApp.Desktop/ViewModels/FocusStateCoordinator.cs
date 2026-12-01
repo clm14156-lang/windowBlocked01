@@ -84,7 +84,7 @@ public sealed class FocusStateCoordinator : IDisposable
 
     private void FocusSession_CompletionRecorded(object? sender, FocusSessionCompletedEventArgs e)
     {
-        if (_recordedCompletions.Add(e.Record))
+        if (_homePage.FocusSession.ShouldRecordHistory && _recordedCompletions.Add(e.Record))
         {
             _statisticsPage.AddCompletedFocusSession(e.Record, e.CompletedTaskNames);
         }

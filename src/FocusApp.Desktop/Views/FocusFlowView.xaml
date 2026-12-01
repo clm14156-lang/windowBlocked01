@@ -15,25 +15,7 @@
             </ResourceDictionary.MergedDictionaries>
         <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <local:PositiveIntToVisibilityConverter x:Key="PositiveIntToVisibilityConverter" />
-        <local:FocusDayBackgroundOpacityConverter x:Key="FocusDayBackgroundOpacityConverter" />
-        <BitmapImage x:Key="FocusAfternoonBackground" CacheOption="OnLoad" UriSource="/FocusApp.Desktop;component/Assets/Images/focusPage/a2.png" />
-        <BitmapImage x:Key="FocusDuskBackground" CacheOption="OnLoad" UriSource="/FocusApp.Desktop;component/Assets/Images/focusPage/a3.png" />
-        <Style x:Key="FocusDayBackgroundLayerStyle" TargetType="Image">
-            <Setter Property="Panel.ZIndex" Value="-1" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Stretch" Value="UniformToFill" />
-            <Setter Property="RenderOptions.BitmapScalingMode" Value="HighQuality" />
-            <Setter Property="Visibility" Value="Collapsed" />
-            <Style.Triggers>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding IsFocusing}" Value="True" />
-                        <Condition Binding="{Binding IsDarkFocusTheme}" Value="False" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter Property="Visibility" Value="Visible" />
-                </MultiDataTrigger>
-            </Style.Triggers>
-        </Style>
+        <Geometry x:Key="GuestLockGeometry">M 9,17 L 9,11 C 9,2 25,2 25,11 L 25,17 M 7,17 L 27,17 Q 30,17 30,20 L 30,34 Q 30,37 27,37 L 7,37 Q 4,37 4,34 L 4,20 Q 4,17 7,17 Z</Geometry>
         <TranslateTransform x:Key="FocusFlowCenterShift" X="11" />
         <LinearGradientBrush x:Key="FocusEndButtonBackground" StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#FF8A00" Offset="0" />
@@ -601,10 +583,18 @@
                                 </Viewbox>
                                 <TextBlock x:Name="CompletionTodayLabel" Grid.Column="2" VerticalAlignment="Center" Text="{DynamicResource FocusTodayTotalShort}" Style="{StaticResource FocusCompletionStatisticLabelTextStyle}" />
                                 <Viewbox Grid.Row="1" Grid.Column="2" Height="34" MaxWidth="104" HorizontalAlignment="Left" Stretch="Uniform" StretchDirection="DownOnly">
+                                    <Viewbox.Style><Style TargetType="Viewbox"><Style.Triggers><DataTrigger Binding="{Binding IsGuest}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Viewbox.Style>
                                     <TextBlock x:Name="CompletionTodayValue" Style="{StaticResource FocusCompletionMetricTextStyle}" AutomationProperties.Name="{Binding CompletionTodayDurationDisplay, Mode=OneWay}">
                                         <Run Text="{Binding CompletionTodayPrimaryValue, Mode=OneWay}"/><Run Text="{Binding CompletionTodayPrimaryUnit, Mode=OneWay, StringFormat=' {0}'}" Style="{StaticResource FocusCompletionUnitRunStyle}"/><Run Text="{Binding CompletionTodaySecondaryValue, Mode=OneWay}"/><Run Text="{Binding CompletionTodaySecondaryUnit, Mode=OneWay}" Style="{StaticResource FocusCompletionUnitRunStyle}"/>
                                     </TextBlock>
                                 </Viewbox>
+                                <StackPanel x:Name="CompletionTodayLoginGuide" Grid.Row="1" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Visibility="{Binding IsGuest, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    <Path Data="{StaticResource GuestLockGeometry}" Width="12" Height="16" Margin="0,0,6,0" Stretch="Uniform"
+                                          Stroke="{DynamicResource FocusCompletionValueBrush}" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="CompletionTodayLoginText" Text="登录后查看" Style="{StaticResource FocusCompletionLabelTextStyle}"
+                                               Foreground="{DynamicResource FocusCompletionValueBrush}" VerticalAlignment="Center"/>
+                                </StackPanel>
                             </Grid>
                             <Border x:Name="CompletionStatisticsDivider" Grid.Column="1" Width="1" Height="56" VerticalAlignment="Center" Background="{DynamicResource FocusCompletionDividerBrush}" />
                             <Grid x:Name="CompletionClockColumn" Grid.Column="2" Margin="34,0,0,0" HorizontalAlignment="Left">
@@ -718,17 +708,11 @@
     </UserControl.Resources>
 
     <Grid Background="{DynamicResource FocusSceneBaseBrush}">
-        <local:FocusSceneBackgroundPanel x:Name="FocusBackgroundViewport" Panel.ZIndex="-1" IsHitTestVisible="False">
+        <local:FocusSceneBackgroundPanel x:Name="FocusBackgroundViewport" HorizontalAnchor="{DynamicResource FocusSceneHorizontalAnchor}" Panel.ZIndex="-1" IsHitTestVisible="False">
         <Image x:Name="FocusBackground" Panel.ZIndex="-1" IsHitTestVisible="False"
                Source="{DynamicResource FocusSceneBackground}"
                Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"
                Visibility="{Binding IsFullScreenVisible, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-        <Image x:Name="FocusAfternoonBackgroundLayer" Style="{StaticResource FocusDayBackgroundLayerStyle}"
-               Source="{StaticResource FocusAfternoonBackground}"
-               Opacity="{Binding RemainingProgress, Converter={StaticResource FocusDayBackgroundOpacityConverter}, ConverterParameter=Afternoon}" />
-        <Image x:Name="FocusDuskBackgroundLayer" Style="{StaticResource FocusDayBackgroundLayerStyle}"
-               Source="{StaticResource FocusDuskBackground}"
-               Opacity="{Binding RemainingProgress, Converter={StaticResource FocusDayBackgroundOpacityConverter}, ConverterParameter=Dusk}" />
         </local:FocusSceneBackgroundPanel>
         <views:FocusLeafLayer x:Name="FocusLeaves" Sources="{DynamicResource FocusSceneLeaves}" IsActive="{Binding IsFocusing}"
                              TotalFocusSeconds="{Binding TotalFocusSeconds}" RemainingFocusSeconds="{Binding RemainingFocusSeconds}"

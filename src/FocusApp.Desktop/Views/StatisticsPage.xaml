@@ -393,6 +393,7 @@
                                                     <MultiDataTrigger><MultiDataTrigger.Conditions><Condition Binding="{Binding CanSelect}" Value="True"/><Condition Binding="{Binding IsSelected}" Value="False"/><Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/></MultiDataTrigger.Conditions><Setter TargetName="DaySelectionBackground" Property="Opacity" Value="0.9"/></MultiDataTrigger>
                                                     <DataTrigger Binding="{Binding IsSelected}" Value="True"><Setter TargetName="DaySelectionBackground" Property="Background" Value="{DynamicResource CalendarAccent}"/><Setter TargetName="DayNumberText" Property="Foreground" Value="{DynamicResource CalendarSelectedText}"/><Setter TargetName="DayNumberText" Property="FontWeight" Value="SemiBold"/><Setter TargetName="DayDurationText" Property="Foreground" Value="{DynamicResource CalendarSelectedText}"/></DataTrigger>
                                                     <Trigger Property="IsPressed" Value="True"><Setter TargetName="DaySelectionBackground" Property="Background" Value="{DynamicResource CalendarAccent}"/><Setter TargetName="DayNumberText" Property="Foreground" Value="{DynamicResource CalendarSelectedText}"/><Setter TargetName="DayDurationText" Property="Foreground" Value="{DynamicResource CalendarSelectedText}"/></Trigger>
+                                                    <DataTrigger Binding="{Binding DataContext.IsLoggedIn, RelativeSource={RelativeSource AncestorType=views:StatisticsPage}}" Value="False"><Setter TargetName="DayDurationText" Property="Visibility" Value="Collapsed"/><Setter TargetName="DayNumberText" Property="Foreground" Value="{DynamicResource CalendarTextMuted}"/><Setter TargetName="DaySelectionBackground" Property="Background" Value="Transparent"/></DataTrigger>
                                                 </ControlTemplate.Triggers>
                                             </ControlTemplate></Button.Template>
                                         </Button>
@@ -535,14 +536,14 @@
                             <Grid x:Name="DailyFocusRecordLockedPlaceholder"
                                   Visibility="{Binding CanViewDailyFocusRecord, Converter={StaticResource GoalInverseVisibilityConverter}}">
                                 <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition/></Grid.RowDefinitions>
-                                <TextBlock Style="{StaticResource CalendarPageTitleStyle}" x:Name="CalendarVipSelectedDate" Text="{Binding SelectedDateDisplay}" VerticalAlignment="Center"/>
+                                <TextBlock Style="{StaticResource CalendarPageTitleStyle}" x:Name="CalendarVipSelectedDate" Text="{Binding SelectedDateDisplay}" VerticalAlignment="Center" Visibility="{Binding IsLoggedIn, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                 <StackPanel x:Name="CalendarVipLockedBody" Grid.Row="1" VerticalAlignment="Top" Margin="{StaticResource SectionGapAbove}">
                                     <Image x:Name="CalendarVipIllustration" Width="286" Height="176" HorizontalAlignment="Center" Stretch="Uniform"
                                            RenderOptions.BitmapScalingMode="HighQuality" IsHitTestVisible="False"
                                            Source="/FocusApp.Desktop;component/Assets/Images/Illustrations/rili_vip.png"/>
-                                    <TextBlock Style="{StaticResource CalendarSectionTitleStyle}" Text="解锁完整专注详情"
+                                    <TextBlock Style="{StaticResource CalendarSectionTitleStyle}" Text="{Binding CalendarLockedTitle}"
                                                HorizontalAlignment="Center" Margin="{StaticResource GroupGapAbove}"/>
-                                    <TextBlock Style="{StaticResource CalendarSecondaryTextStyle}" Text="开通 VIP 后，可查看更完整的专注分析与记录"
+                                    <TextBlock Style="{StaticResource CalendarSecondaryTextStyle}" Text="{Binding CalendarLockedDescription}"
                                                TextAlignment="Center" HorizontalAlignment="Center" Margin="{StaticResource SmallGapAbove}"/>
                                     <Border Height="1" Background="#EEF0F4" Margin="{StaticResource SectionDividerInset}"/>
                                     <Grid x:Name="CalendarVipFeatures" Height="144">
@@ -571,7 +572,7 @@
                                             <TextBlock Style="{StaticResource CalendarWeakTextStyle}" LineHeight="18" TextAlignment="Center" HorizontalAlignment="Center" Margin="{StaticResource SmallGapAbove}"><Run Text="查看当天所有"/><LineBreak/><Run Text="记录与任务名"/></TextBlock>
                                         </StackPanel>
                                     </Grid>
-                                    <Button x:Name="CalendarVipUnlockButton" Width="244" Height="43" HorizontalAlignment="Center" Margin="{StaticResource SectionGapAbove}"
+                                    <Button x:Name="CalendarVipUnlockButton" Visibility="{Binding IsLoggedIn, Converter={StaticResource BooleanToVisibilityConverter}}" Width="244" Height="43" HorizontalAlignment="Center" Margin="{StaticResource SectionGapAbove}"
                                             Style="{StaticResource VipUnlockButtonStyle}" Click="CalendarVipUnlockButton_Click"
                                             AutomationProperties.Name="立即开通 VIP">
                                         <Button.Template><ControlTemplate TargetType="Button">
@@ -608,7 +609,7 @@
                                         <Path Margin="7,0,0,0" Width="9" Height="5" VerticalAlignment="Center" Data="M 0,0 L 4.5,4.5 L 9,0" Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="GoalListAddButton" Width="28" Height="28" Margin="0,0,-14,0" HorizontalAlignment="Right" Visibility="{Binding IsGoalCreationGuideVisible, Converter={StaticResource GoalInverseVisibilityConverter}}" Command="{Binding AddGoalCommand}" Style="{StaticResource GoalListAddButtonStyle}" AutomationProperties.Name="添加目标"/>
+                                <Button x:Name="GoalListAddButton" Width="28" Height="28" Margin="0,0,-14,0" HorizontalAlignment="Right" Visibility="{Binding IsGoalAddVisible, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding AddGoalCommand}" Style="{StaticResource GoalListAddButtonStyle}" AutomationProperties.Name="添加目标"/>
                                 <Popup x:Name="GoalListFilterPopup" IsOpen="{Binding IsGoalListMenuOpen, Mode=TwoWay}" Placement="Bottom" PlacementTarget="{Binding ElementName=GoalListMenuButton}" StaysOpen="False" AllowsTransparency="True">
                                     <Border Width="178" Padding="8" Background="{DynamicResource SurfacePrimary}" BorderBrush="{DynamicResource BorderPrimary}" BorderThickness="1" CornerRadius="10">
                                         <StackPanel>
@@ -638,7 +639,7 @@
                                 <ScrollViewer.Resources>
                                     <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource StatisticsThinScrollBarStyle}" />
                                 </ScrollViewer.Resources>
-                                <ItemsControl ItemsSource="{Binding VisibleGoals}">
+                                <ItemsControl ItemsSource="{Binding VisibleGoals}" Visibility="{Binding IsLoggedIn, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate DataType="{x:Type vm:GoalOverviewItemViewModel}">
                                             <Grid x:Name="GoalRowRoot" Height="54" Margin="0,0,0,4">
@@ -730,16 +731,16 @@
                             </Border>
                         </Popup>
                         <StackPanel x:Name="GoalListEmptyState" Margin="-10,0,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    Visibility="{Binding IsGoalCreationGuideVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    Visibility="{Binding IsGoalListEmptyVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                             <Viewbox Width="44" Height="52" HorizontalAlignment="Center" IsHitTestVisible="False">
                                 <Canvas Width="44" Height="52">
                                     <Rectangle Width="38" Height="46" Canvas.Left="3" Canvas.Top="3" RadiusX="6" RadiusY="6" Stroke="#C7CCD5" StrokeThickness="2.3"/>
                                     <Path Data="M 13,16 L 31,16 M 13,25 L 31,25 M 13,34 L 25,34" Stroke="#C7CCD5" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                 </Canvas>
                             </Viewbox>
-                            <TextBlock Text="暂无目标" FontSize="16" FontWeight="SemiBold" Foreground="#697180" HorizontalAlignment="Center" Margin="0,22,0,0"/>
-                            <TextBlock FontSize="12" Foreground="#939BA9" LineHeight="18" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,10,0,0"><Run Text="还没有创建任何目标"/><LineBreak/><Run Text="现在就开始吧！"/></TextBlock>
-                            <Button x:Name="EmptyGoalCreateButton" Width="160" Height="42" Margin="0,24,0,0" Command="{Binding AddGoalCommand}" Background="#FFF4EC" BorderThickness="0" Cursor="Hand" FocusVisualStyle="{x:Null}" AutomationProperties.Name="创建新目标">
+                            <TextBlock Text="{Binding GoalEmptyTitle}" Style="{StaticResource StatisticsHeadingTextStyle}" HorizontalAlignment="Center" Margin="0,22,0,0"/>
+                            <TextBlock Text="{Binding GoalEmptyDescription}" Style="{StaticResource StatisticsAuxiliaryTextStyle}" LineHeight="18" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+                            <Button Visibility="{Binding IsLoggedIn, Converter={StaticResource BooleanToVisibilityConverter}}" x:Name="EmptyGoalCreateButton" Width="160" Height="42" Margin="0,24,0,0" Command="{Binding AddGoalCommand}" Background="#FFF4EC" BorderThickness="0" Cursor="Hand" FocusVisualStyle="{x:Null}" AutomationProperties.Name="创建新目标">
                                 <Button.Template><ControlTemplate TargetType="Button"><Border x:Name="CreateSurface" Background="{TemplateBinding Background}" CornerRadius="8"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CreateSurface" Property="Background" Value="#FFECDD"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="CreateSurface" Property="Opacity" Value="0.8"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template>
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="+" FontSize="19" Margin="0,-2,8,0" Foreground="{DynamicResource AccentPrimary}"/><TextBlock Text="创建新目标" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}" VerticalAlignment="Center"/></StackPanel>
                             </Button>
@@ -843,9 +844,9 @@
                                         <Image x:Name="GoalVipIllustration" Width="300" Height="169" HorizontalAlignment="Center" Stretch="Uniform"
                                                RenderOptions.BitmapScalingMode="HighQuality" IsHitTestVisible="False"
                                                Source="/FocusApp.Desktop;component/Assets/Images/Illustrations/rili_vip.png"/>
-                                        <TextBlock Text="解锁完整目标详情" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"
+                                        <TextBlock Text="{Binding GoalLockedTitle}" Style="{StaticResource StatisticsPageTitleTextStyle}"
                                                    HorizontalAlignment="Center" Margin="{StaticResource GroupGapAbove}"/>
-                                        <TextBlock Text="开通 VIP 后，可查看更完整的目标分析与专注记录" FontSize="12" Foreground="#8A94A6"
+                                        <TextBlock Text="{Binding GoalLockedDescription}" Style="{StaticResource StatisticsAuxiliaryTextStyle}"
                                                    TextAlignment="Center" HorizontalAlignment="Center" Margin="{StaticResource SmallGapAbove}"/>
                                         <Border Height="1" Background="#EEF0F4" Margin="0,16,0,16"/>
                                         <Grid x:Name="GoalVipFeatures" Height="116">
@@ -882,7 +883,7 @@
                                                 <TextBlock FontSize="12" Foreground="#909AAC" LineHeight="19" TextAlignment="Center" HorizontalAlignment="Center" Margin="{StaticResource SmallGapAbove}"><Run Text="查看目标"/><LineBreak/><Run Text="累计投入时间"/></TextBlock>
                                             </StackPanel>
                                         </Grid>
-                                        <Button x:Name="GoalVipUnlockButton" Width="272" Height="42" HorizontalAlignment="Center" Margin="{StaticResource SectionGapAbove}"
+                                        <Button x:Name="GoalVipUnlockButton" Visibility="{Binding IsLoggedIn, Converter={StaticResource BooleanToVisibilityConverter}}" Width="272" Height="42" HorizontalAlignment="Center" Margin="{StaticResource SectionGapAbove}"
                                                 Style="{StaticResource VipUnlockButtonStyle}" Click="GoalVipUnlockButton_Click"
                                                 AutomationProperties.Name="立即开通 VIP">
                                             <Button.Template><ControlTemplate TargetType="Button">

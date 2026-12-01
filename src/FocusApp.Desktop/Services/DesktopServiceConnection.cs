@@ -35,6 +35,8 @@ public sealed class DesktopServiceConnection : INotifyPropertyChanged, IAsyncDis
     public Guid AccountSession { get; private set; }
     public bool UsesAccountIsolation { get; private set; }
     public bool IsAccountReady => !UsesAccountIsolation || CloudBindingId != Guid.Empty && State?.AccountSession == AccountSession;
+    // Basic local rules also work in the guest scope, which has no cloud binding.
+    public bool IsRuleScopeReady => !UsesAccountIsolation || State?.AccountSession == AccountSession;
     public event EventHandler? AccountScopeChanged;
 
     public void EnableAccountIsolation() => UsesAccountIsolation = true;

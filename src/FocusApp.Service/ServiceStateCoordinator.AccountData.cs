@@ -16,11 +16,10 @@ public sealed partial class ServiceStateCoordinator
     private static bool RequiresAccount(string operation) =>
         operation.StartsWith("cloud.sync.", StringComparison.Ordinal) ||
         operation is IpcOperations.SaveTarget or IpcOperations.DeleteTarget or IpcOperations.DeleteFocusRecord or IpcOperations.UpdateFocusRecord
-            or IpcOperations.ReplaceWebsiteRules or IpcOperations.ReplaceApplicationRules or IpcOperations.ReplaceAutomaticRules
-            or IpcOperations.StartNormalFocus or IpcOperations.RecordCompletedFocus or IpcOperations.DiscardNormalFocus
-            or IpcOperations.CheckpointNormalFocus or IpcOperations.ResumeInterruptedFocus or IpcOperations.AbandonInterruptedFocus
+            or IpcOperations.ReplaceAutomaticRules
+            or IpcOperations.RecordCompletedFocus
             or IpcOperations.UpdateFocusTasks or IpcOperations.StartForcedFocus or IpcOperations.UpdateForcedFocusTasks
-            or IpcOperations.CancelForcedFocusStarting or IpcOperations.ActivateAccessControl;
+            or IpcOperations.CancelForcedFocusStarting;
 
     private LocalDataSnapshotDto ToAccountSnapshot(LocalDataSnapshot data, long revision, Guid session)
         => LocalDataContractMapper.ToDto(data, revision) with
@@ -28,6 +27,15 @@ public sealed partial class ServiceStateCoordinator
             AccountDataVersion = openAccountStore is null ? 0 : 1,
             AccountSession = session
         };
+
+    private Task ReplaceScopedWebsiteRulesAsync(IReadOnlyCollection<LocalWebsiteRule> rules, CancellationToken token)
+    {
+        if (openAccountStore is null || accountUserId is not null)
+            return _store.ReplaceWebsiteRulesAsync(rules, token);
+        if (_store is ILocalWebsiteRuleStore local)
+            return local.ReplaceLocalWebsiteRulesAsync(rules, token);
+        throw new ServiceBusinessException("当前本地存储不支持游客网站规则保存。");
+    }
 
     private async Task<LocalDataSnapshotDto> ReadStateForClientAsync(IpcClientRole? role, CancellationToken token)
     {
@@ -145,7 +153,16 @@ public sealed partial class ServiceStateCoordinator
 
     private async Task CompleteFocusForAccountChangeAsync()
     {
-        if (accountUserId is null) return;
+        if (accountUserId is null)
+        {
+            // Account transitions already end the desktop's ordinary focus. Remove its guest
+            // checkpoint; unowned interrupted sessions remain recoverable in the guest scope.
+            var guest = await _store.LoadAsync();
+            foreach (var session in guest.FocusSessions.Where(session => !session.IsForcedMode &&
+                         IsActiveSession(session) && _focusOwner?.SessionId == session.SessionId))
+                await _store.DeleteFocusSessionAsync(session.SessionId);
+            return;
+        }
         var current = await _store.LoadAsync();
         var active = current.FocusSessions.SingleOrDefault(IsActiveSession);
         if (active is null || active.IsForcedMode || IsRecoveryPending(active)) return;

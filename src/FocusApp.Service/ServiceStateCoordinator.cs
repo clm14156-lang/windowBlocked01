@@ -259,7 +259,7 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
                     EnsureWebsiteAccountScope(command.ExpectedAccountSession);
                     if (command.Changes is not { } changes)
                     {
-                        await _store.ReplaceWebsiteRulesAsync(command.Rules.Select(LocalDataContractMapper.ToCore).ToArray(), token);
+                        await ReplaceScopedWebsiteRulesAsync(command.Rules.Select(LocalDataContractMapper.ToCore).ToArray(), token);
                         return;
                     }
                     var rules = (await _store.LoadAsync(token)).WebsiteRules.ToDictionary(rule => rule.Id);
@@ -269,7 +269,7 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
                         else if (change.Rule.Id == change.Id) rules[change.Id] = LocalDataContractMapper.ToCore(change.Rule);
                         else throw new ArgumentException("网站配置 ID 不匹配。");
                     }
-                    await _store.ReplaceWebsiteRulesAsync(rules.Values, token);
+                    await ReplaceScopedWebsiteRulesAsync(rules.Values, token);
                 }, cancellationToken),
                 IpcOperations.ReplaceApplicationRules => await MutateAsync(request, async token =>
                 {
@@ -383,9 +383,9 @@ public sealed partial class ServiceStateCoordinator : IAsyncDisposable
             var state = await LoadStateAsync(cancellationToken);
             var stateChanged = new StateChangedEvent(revision, state)
             {
-                HasLocalSyncChanges = request.Operation is IpcOperations.ReplaceWebsiteRules or IpcOperations.DeleteFocusRecord
+                HasLocalSyncChanges = request.Operation == IpcOperations.ReplaceWebsiteRules && (openAccountStore is null || accountUserId is not null) || request.Operation is IpcOperations.DeleteFocusRecord
                     or IpcOperations.UpdateFocusRecord or IpcOperations.DeleteTarget or IpcOperations.AbandonInterruptedFocus,
-                HasWebsiteSyncChanges = request.Operation == IpcOperations.ReplaceWebsiteRules,
+                HasWebsiteSyncChanges = request.Operation == IpcOperations.ReplaceWebsiteRules && (openAccountStore is null || accountUserId is not null),
                 HasFocusSyncChanges = request.Operation is IpcOperations.DeleteFocusRecord or IpcOperations.UpdateFocusRecord
                     or IpcOperations.DeleteTarget or IpcOperations.AbandonInterruptedFocus
             };

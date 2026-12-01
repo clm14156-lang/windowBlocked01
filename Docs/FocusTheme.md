@@ -18,9 +18,9 @@
 专注结束页面直接继承本次专注结束时实际显示的主题，结算期间不再次判断时间或应用新的主题偏好；
 下一次进入专注时使用最新设置。结算页复用背景、字体及主题资源，详情见 [FocusCompletion.md](FocusCompletion.md)。
 
-浅色背景现按本次专注进度在 a1 → a2 → a3 之间以透明度平滑过渡，复用现有计时进度，
-暂停时冻结、再次专注重置；暗色主题固定使用单张 `dark_background02.png`，白天和夜晚共用草地弧顶居中的背景取景。实现及验证见 [专注背景渐变](FocusDayBackground.md)。
-浅色结算页固定使用 a1，暗色结算页固定使用 dark_background02.png，不显示专注过程中的渐变层。
+浅色专注页和结算页统一固定使用单张 `c1.png`，不再随专注进度渐变。
+暗色专注页和结算页仍固定使用 `dark_background02.png`，沿用现有背景取景。
+实现及验证见 [专注白天背景](FocusDayBackground.md)。
 
 专注页底部“结束专注”和“查看任务”使用独立的柔和交互样式：白天 hover/pressed 分别叠加约 5%/9% 的深灰底色，夜晚叠加约 7%/12% 的白色底色，圆角为 8 DIP。
 hover 淡入 140ms、按下过渡 70ms、移出淡出 180ms，文字和图标使用同一前景色；按下时不降低整体透明度。
@@ -65,7 +65,7 @@ hover 淡入 140ms、按下过渡 70ms、移出淡出 180ms，文字和图标使
 
 | 用途 | 浅色 | 暗色 |
 | --- | --- | --- |
-| 背景 | a1.png → a2.png → a3.png | dark_background02.png |
+| 背景 | c1.png | dark_background02.png |
 | 男孩 | white_boy01.png | dark_boy01.png |
 | 阴影 | white_shadow02.png | dark_shadow02.png |
 | 接触阴影 | white_shadow01.png | white_shadow01.png |

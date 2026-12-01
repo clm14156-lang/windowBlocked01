@@ -47,7 +47,7 @@
                 Margin="40,0,40,0"
                 VerticalAlignment="Top"
                 IsHitTestVisible="False"
-                AutomationProperties.Name="{DynamicResource HomeCloudDisconnectedDescription}"
+                AutomationProperties.Name="{Binding Text, ElementName=CloudNoticeText}"
                 AutomationProperties.LiveSetting="Polite"
                 Background="{StaticResource HomeCloudNoticeBackground}"
                 BorderBrush="{StaticResource HomeCloudNoticeBorder}"
@@ -92,9 +92,12 @@
                         </Canvas>
                     </Viewbox>
                     <Border Grid.Column="2" Height="28" Background="{StaticResource HomeCloudNoticeBorder}" />
-                    <TextBlock Grid.Column="4" VerticalAlignment="Center"
+                    <TextBlock x:Name="CloudNoticeText" Grid.Column="4" VerticalAlignment="Center"
                                FontSize="{DynamicResource BodyFontSize}" Foreground="{DynamicResource TextPrimary}"
-                               Text="{DynamicResource HomeCloudDisconnectedDescription}" />
+                               ><TextBlock.Style><Style TargetType="TextBlock">
+                                   <Setter Property="Text" Value="{DynamicResource HomeCloudDisconnectedDescription}"/>
+                                   <Style.Triggers><DataTrigger Binding="{Binding IsLoggedIn}" Value="False"><Setter Property="Text" Value="{DynamicResource HomeGuestCloudDisconnectedDescription}"/></DataTrigger></Style.Triggers>
+                               </Style></TextBlock.Style></TextBlock>
                 </Grid>
             </Grid>
         </Border>

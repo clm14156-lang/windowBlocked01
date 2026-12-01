@@ -142,6 +142,7 @@
     <SolidColorBrush x:Key="FocusTaskSelectedAccent" Color="#809ED6" />
     <SolidColorBrush x:Key="FocusTaskDisabledAccent" Color="#40597F" />
     <SolidColorBrush x:Key="FocusSceneBaseBrush" Color="#172642" />
+    <system:Double x:Key="FocusSceneHorizontalAnchor">0.5524861878453039</system:Double>
     <BitmapImage x:Key="FocusSceneBackground" CacheOption="OnLoad" UriSource="/FocusApp.Desktop;component/Assets/Images/focusPage/dark_background02.png" />
     <BitmapImage x:Key="FocusCompletionCheck" UriSource="/FocusApp.Desktop;component/Assets/Images/focusPage/gouxuan01.png" />
     <BitmapImage x:Key="FocusSceneShadow" CacheOption="OnLoad" UriSource="/FocusApp.Desktop;component/Assets/Images/focusPage/dark_shadow02.png" />

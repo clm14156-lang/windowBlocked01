@@ -107,6 +107,16 @@ public sealed class StatisticsDashboardViewModel : INotifyPropertyChanged
             : $"{PeriodStart:yyyy年M月d日} - {PeriodEndExclusive.AddDays(-1):yyyy年M月d日}";
     public string ChartTitle => IsYear ? IsAnnualWeekly ? "每周专注时长" : "每月专注时长" : "每日专注时长";
     public TimeSpan TotalDuration { get; private set; }
+    public bool IsLoggedIn { get; private set; } = true;
+    public bool IsGuest => !IsLoggedIn;
+    internal void SetUserAccess(bool isLoggedIn)
+    {
+        if (IsLoggedIn == isLoggedIn) return;
+        IsLoggedIn = isLoggedIn;
+        Refresh();
+    }
+    public string CompletedTaskCountDisplay => IsGuest ? "--" : CompletedTaskCount.ToString(CultureInfo.InvariantCulture);
+    public string FocusDayCountDisplay => IsGuest ? "--" : FocusDayCount.ToString(CultureInfo.InvariantCulture);
     public int CompletedTaskCount { get; private set; }
     public int FocusDayCount { get; private set; }
     public long TotalMinutes => (long)TotalDuration.TotalMinutes;
@@ -114,7 +124,7 @@ public sealed class StatisticsDashboardViewModel : INotifyPropertyChanged
     public bool HasDonutRemainder => TotalMinutes >= 60 && TotalMinutes % 60 > 0;
     public string TotalHoursValue => TotalMinutes >= 60 ? (TotalMinutes / 60).ToString(CultureInfo.InvariantCulture) : string.Empty;
     public string TotalHoursUnit => TotalMinutes >= 60 ? "小时" : string.Empty;
-    public string TotalMinutesValue => TotalDuration > TimeSpan.Zero && TotalMinutes == 0 ? "<1" : (TotalMinutes % 60).ToString(CultureInfo.InvariantCulture);
+    public string TotalMinutesValue => IsGuest ? "--" : TotalDuration > TimeSpan.Zero && TotalMinutes == 0 ? "<1" : (TotalMinutes % 60).ToString(CultureInfo.InvariantCulture);
     public string TotalDurationDisplay => OverviewDuration.Format(TotalDuration);
     public string DonutValue => TotalMinutes >= 60 ? (TotalMinutes / 60).ToString(CultureInfo.InvariantCulture) : TotalMinutesValue;
     public string DonutUnit => TotalMinutes >= 60 ? "小时" : "分钟";
@@ -226,7 +236,7 @@ public sealed class StatisticsDashboardViewModel : INotifyPropertyChanged
 
         // Recorded actual focus excludes preparation; the shared calculator splits
         // crossing-midnight/month/year sessions before clipping to this period.
-        var coreRecords = _records.Select(record => new FocusSessionRecord(
+        var coreRecords = _records.Where(_ => IsLoggedIn).Select(record => new FocusSessionRecord(
             record.EndTime - record.StartTime, record.FocusDuration, record.StartTime, record.EndTime,
             FocusCompletionKind.Natural, false) { TargetId = NormalizeGoalId(record.GoalId), TargetName = record.GoalName }).ToArray();
         var allSlices = _allSlices = FocusStatisticsCalculator.GetSlices(coreRecords);

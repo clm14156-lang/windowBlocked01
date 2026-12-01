@@ -19,6 +19,7 @@ public sealed class HomePageViewModel : INotifyPropertyChanged
     private readonly AutomaticBlockingScheduler _automaticBlockingScheduler;
     private int _enabledBlockingCount;
     private bool _isLoggedIn;
+    public bool IsLoggedIn => _isLoggedIn;
     private bool _isVip;
     private bool _isForcedModeRequested;
     private FocusStartModeDecision _lastFocusStartDecision = FocusStartModeDecision.Normal;
@@ -272,6 +273,7 @@ public sealed class HomePageViewModel : INotifyPropertyChanged
     public void SetUserAccess(bool isLoggedIn, bool isVip)
     {
         FocusTargetModal.SetUserAccess(isLoggedIn);
+        FocusSession.SetUserAccess(isLoggedIn);
         FocusSession.SetMembership(isLoggedIn && isVip);
         if (_isLoggedIn == isLoggedIn && _isVip == isVip)
         {
@@ -279,6 +281,7 @@ public sealed class HomePageViewModel : INotifyPropertyChanged
         }
 
         _isLoggedIn = isLoggedIn;
+        OnPropertyChanged(nameof(IsLoggedIn));
         _isVip = isVip;
     }
 

@@ -120,7 +120,8 @@ public sealed partial class ServiceStateCoordinator
             if (!IsRecoveryPending(session))
                 throw new ServiceBusinessException("只能放弃等待恢复的普通专注。");
 
-            if (session.ActualSeconds < FocusSessionRecord.MinimumSavedSeconds)
+            if (openAccountStore is not null && accountUserId is null ||
+                session.ActualSeconds < FocusSessionRecord.MinimumSavedSeconds)
             {
                 await _store.DeleteFocusSessionAsync(session.SessionId, cancellationToken);
                 ClearInterruptedFocusRuntime(session.SessionId);

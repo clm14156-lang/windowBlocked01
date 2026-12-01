@@ -46,6 +46,11 @@ public partial class StatisticsPage : UserControl
 
     private void StatisticsViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(StatisticsOverviewViewModel.IsLoggedIn))
+        {
+            CalendarRecordInteraction.Clear();
+            CloseGoalMenu();
+        }
         if (e.PropertyName is nameof(StatisticsOverviewViewModel.SelectedTab) or nameof(StatisticsOverviewViewModel.SelectedDateDisplay))
             CalendarRecordInteraction.Clear();
         if (e.PropertyName is nameof(StatisticsOverviewViewModel.SelectedTab) or

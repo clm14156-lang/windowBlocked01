@@ -17,6 +17,13 @@
     <SolidColorBrush x:Key="StatisticsSecondaryBrush" Color="{StaticResource StatisticsSecondaryColor}"/>
     <SolidColorBrush x:Key="StatisticsWeakBrush" Color="{StaticResource StatisticsWeakColor}"/>
 
+    <Style x:Key="StatisticsLoginLockStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+        <Setter Property="Text" Value="&#xE72E;"/>
+        <Setter Property="FontSize" Value="24"/>
+        <Setter Property="Foreground" Value="{DynamicResource StatisticsSecondaryBrush}"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
     <Style x:Key="StatisticsBodyTextStyle" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{DynamicResource FontFamilyPrimary}"/>
         <Setter Property="FontSize" Value="{DynamicResource BodyFontSize}"/>

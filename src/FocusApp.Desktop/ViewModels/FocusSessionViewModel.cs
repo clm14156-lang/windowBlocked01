@@ -261,8 +261,19 @@ public sealed class FocusSessionViewModel : INotifyPropertyChanged
 
     public IReadOnlyList<FocusSessionRecord> CompletionHistory => _completionHistory;
     public CompletionRecordStatusViewModel CompletionRecordStatus { get; } = new();
+    // Captured at session start; a later login must not turn a guest session into history.
+    internal bool ShouldRecordHistory { get; set; } = true;
 
-    public FocusSessionRecord? LastCompletion => _completionHistory.Count == 0
+    public bool IsGuest { get; private set; }
+
+    internal void SetUserAccess(bool isLoggedIn)
+    {
+        if (IsGuest == !isLoggedIn) return;
+        IsGuest = !isLoggedIn;
+        OnPropertyChanged(nameof(IsGuest));
+    }
+
+    public FocusSessionRecord? LastCompletion => !ShouldRecordHistory ? _lastRecordedCompletion : _completionHistory.Count == 0
         ? null
         : _completionHistory[^1];
 
@@ -553,6 +564,7 @@ public sealed class FocusSessionViewModel : INotifyPropertyChanged
     private FocusDailySummary GetCompletionDailySummary()
     {
         var date = _completedAt == default ? _nowProvider().Date : _completedAt.Date;
+        if (!ShouldRecordHistory) return new FocusDailySummary(date, TimeSpan.Zero, 0, 0);
         return _completionStatisticsProvider?.Invoke(date, LastCompletion)
             ?? FocusCompletionStatistics.Summarize(_completionHistory, date);
     }
@@ -1610,10 +1622,13 @@ public sealed class FocusSessionViewModel : INotifyPropertyChanged
             _focusStopwatch.Stop();
             _lastRecordedCompletion = _engine.Completion;
             _completedFocusSeconds = _engine.ElapsedFocusSeconds;
-            _todayTotalSeconds += _completedFocusSeconds;
+            if (ShouldRecordHistory) _todayTotalSeconds += _completedFocusSeconds;
             _completedAt = _engine.CompletedAt ?? _nowProvider();
-            _completionHistory.Add(_engine.Completion);
-            _sessionTarget?.AddFocusDuration(_engine.Completion.ActualDuration);
+            if (ShouldRecordHistory)
+            {
+                _completionHistory.Add(_engine.Completion);
+                _sessionTarget?.AddFocusDuration(_engine.Completion.ActualDuration);
+            }
             CompletionRecorded?.Invoke(
                 this,
                 new FocusSessionCompletedEventArgs(
@@ -1760,6 +1775,8 @@ public sealed class FocusSessionViewModel : INotifyPropertyChanged
             TargetName = session.TargetNameSnapshot,
             CompletedTaskIds = session.CompletedTasks.Select(task => task.TaskId).ToArray()
         };
+        // Authoritative forced sessions have already passed the service's account/VIP checks.
+        ShouldRecordHistory = true;
         _completionHistory.Add(record);
         _sessionTarget?.AddFocusDuration(record.ActualDuration);
         CompletionRecorded?.Invoke(
