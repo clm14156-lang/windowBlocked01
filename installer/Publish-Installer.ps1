@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '0.1.5',
+    [string]$Version,
     [string]$InnoCompiler,
     [ValidatePattern('^[0-9a-fA-F]{64}$')]
     [string]$InnoCompilerSha256,
@@ -27,6 +27,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
+if (!$PSBoundParameters.ContainsKey('Version')) {
+    $buildProperties = [xml](Get-Content -LiteralPath (Join-Path $repository 'Directory.Build.props') -Raw)
+    $versionNode = $buildProperties.SelectSingleNode('/Project/PropertyGroup/Version')
+    if ($null -eq $versionNode) { throw 'Directory.Build.props must define the default product Version.' }
+    $Version = $versionNode.InnerText.Trim()
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw 'The product Version must contain three numeric components (major.minor.patch).'
+}
 $work = if ($WorkDirectory) { [IO.Path]::GetFullPath($WorkDirectory).TrimEnd('\') } else { Join-Path $repository '.codex-build\installer' }
 if ($work -eq [IO.Path]::GetPathRoot($work).TrimEnd('\') -or $work -eq $repository -or
     $repository.StartsWith($work + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe installer work directory.' }
@@ -371,14 +380,32 @@ $serviceEntries = foreach ($relative in @($serviceFiles | Sort-Object) + @($mani
 
 # Read shared files in the same order for both destinations to avoid seeking backwards in the solid stream.
 $clientOnly = @($installedFiles + $manifest | Where-Object { $_ -notin $shared } | Sort-Object)
-$clientEntries = foreach ($relative in @($shared.ToArray()) + $clientOnly) {
+$clientOrder = @($shared.ToArray()) + $clientOnly
+$clientEntries = foreach ($relative in $clientOrder) {
     (Get-InnoFileEntry (Join-Path $payload $relative) '{app}' $relative 'ignoreversion') + '; Check: IsProtectedClientMode'
 }
-$userEntries = foreach ($relative in @($installedFiles + $manifest | Sort-Object)) {
+$userEntries = foreach ($relative in $clientOrder) {
     Get-InnoFileEntry (Join-Path $payload $relative) '{tmp}\FocusTimeTransaction\client-staging' $relative 'dontcopy noencryption'
 }
 Set-Content -LiteralPath $payloadEntries -Value ($serviceEntries + $clientEntries + $userEntries) -Encoding UTF8
 Write-Output "Inno Setup service files: $($serviceEntries.Count), including $($shared.Count) shared with the client by SHA-256."
+
+# Compile extraction order and sizes into Setup, using the same order as storage.
+$extractionPlan = Join-Path $work 'ExtractionPlan.iss'
+$plan = foreach ($part in @(
+    @{ Name='ExtractServiceStaging'; Root=$servicePayload; Destination='service-staging'; Files=@($serviceFiles | Sort-Object) + @($manifest) },
+    @{ Name='ExtractClientStaging'; Root=$payload; Destination='client-staging'; Files=$clientOrder }
+)) {
+    'procedure {0};' -f $part.Name
+    'begin'
+    foreach ($relative in $part.Files) {
+        $size = (Get-Item -LiteralPath (Join-Path $part.Root $relative)).Length
+        $pattern = '{tmp}\FocusTimeTransaction\' + $part.Destination + '\' + $relative.Replace('{', '{{')
+        "  ExtractStagedFile('{0}', {1});" -f $pattern.Replace("'", "''"), $size
+    }
+    'end;'
+}
+Set-Content -LiteralPath $extractionPlan -Value $plan -Encoding UTF8
 
 $clientBytes = (Get-ChildItem -LiteralPath $payload -Recurse -File | Measure-Object -Property Length -Sum).Sum
 $serviceBytes = (Get-ChildItem -LiteralPath $servicePayload -Recurse -File | Measure-Object -Property Length -Sum).Sum
@@ -389,6 +416,7 @@ $compilerOutput = if ($UnsignedTestBuild) { $distribution } else {
 }
 & $InnoCompiler /Q @signingArguments "/DAppReleaseVersion=$Version" "/DPayloadDir=$payload" "/DInstallerHelpersDir=$installerHelpers" "/DPayloadFileEntries=$payloadEntries" "/DServiceFileCount=$($serviceEntries.Count)" "/DDistributionDir=$compilerOutput" `
     "/DClientFileCount=$($userEntries.Count)" `
+    "/DExtractionPlan=$extractionPlan" `
     "/DClientBytes=$clientBytes" "/DServiceBytes=$serviceBytes" "/DHelperBytes=$helperBytes" `
     "/DAppLogo=$logo" "/DAppIcon=$icon" "/DRegisterServiceScript=$registrationScript" $script
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }

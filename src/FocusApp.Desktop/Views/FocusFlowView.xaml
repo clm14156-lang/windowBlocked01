@@ -623,114 +623,59 @@
                         </Grid>
                     </StackPanel>
                     <Border x:Name="CompletionRecordStatusBar" MinWidth="176" Height="34" Margin="0,20,0,0"
-                            Padding="0" HorizontalAlignment="Center" BorderThickness="0" Background="Transparent" Effect="{x:Null}"
+                            Padding="16,0" HorizontalAlignment="Center" CornerRadius="17" BorderThickness="0" Effect="{x:Null}"
+                            Background="{DynamicResource FocusRecordStatusBackground}"
                             Visibility="{Binding CompletionRecordStatus.IsVisible, Converter={StaticResource BooleanToVisibilityConverter}}"
                             AutomationProperties.Name="{Binding Text, ElementName=CompletionRecordStatusText}"
                             AutomationProperties.LiveSetting="Polite">
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Viewbox Width="22" Height="22" Margin="0,0,9,0">
+                            <Viewbox x:Name="CompletionLocalCloudIcon" Width="24" Height="24">
                                 <Viewbox.Style>
                                     <Style TargetType="Viewbox">
-                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Setter Property="Visibility" Value="Visible"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Synced}">
-                                                <Setter Property="Visibility" Value="Visible" />
+                                                <Setter Property="Visibility" Value="Collapsed"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </Viewbox.Style>
                                 <Canvas Width="24" Height="24">
-                                    <Path Data="M6.5,19 C3.7,19 2,17.1 2,14.6 C2,12.3 3.6,10.4 5.8,10 C6.4,6.7 8.9,4.5 12,4.5 C15.2,4.5 17.8,6.7 18.3,10 C20.5,10.5 22,12.2 22,14.4 C22,17 20.2,19 17.5,19 Z"
-                                          Stroke="{DynamicResource FocusRecordSyncedIcon}" StrokeThickness="1.8" StrokeLineJoin="Round" />
-                                    <Path Data="M8,13.5 L10.8,16 L16.2,10.5" Stroke="{DynamicResource FocusRecordSyncedIcon}"
-                                          StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                            <Viewbox x:Name="CompletionSyncIcon" Width="22" Height="22" Margin="0,0,9,0" RenderTransformOrigin="0.5,0.5">
-                                <Viewbox.RenderTransform><RotateTransform /></Viewbox.RenderTransform>
-                                <Viewbox.Style>
-                                    <Style TargetType="Viewbox">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <MultiDataTrigger>
-                                                <MultiDataTrigger.Conditions>
-                                                    <Condition Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Uploading}" />
-                                                    <Condition Binding="{Binding IsCompleted}" Value="True" />
-                                                </MultiDataTrigger.Conditions>
-                                                <Setter Property="Visibility" Value="Visible" />
-                                                <MultiDataTrigger.EnterActions>
-                                                    <BeginStoryboard x:Name="CompletionSyncSpin">
-                                                        <Storyboard>
-                                                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
-                                                                             From="0" To="360" Duration="0:0:4" RepeatBehavior="Forever" />
-                                                        </Storyboard>
-                                                    </BeginStoryboard>
-                                                </MultiDataTrigger.EnterActions>
-                                                <MultiDataTrigger.ExitActions><StopStoryboard BeginStoryboardName="CompletionSyncSpin" /></MultiDataTrigger.ExitActions>
-                                            </MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Viewbox.Style>
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M20,8 C18.5,4.5 15.8,3 12,3 C8.6,3 5.8,4.8 4.2,7.5 M4,3 L4,8 L9,8 M4,16 C5.5,19.5 8.2,21 12,21 C15.4,21 18.2,19.2 19.8,16.5 M20,21 L20,16 L15,16"
-                                          Stroke="{DynamicResource FocusRecordSyncingIcon}" StrokeThickness="1.8"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                            <Viewbox Width="22" Height="22" Margin="0,0,9,0">
-                                <Viewbox.Style>
-                                    <Style TargetType="Viewbox">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.LocalSaved}">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding CompletionRecordStatus.IsOffline}" Value="True">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Viewbox.Style>
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M5.5,3.5 L18.5,3.5 L21.5,14.5 L21.5,21 L2.5,21 L2.5,14.5 Z M2.5,14.5 L21.5,14.5"
-                                          Stroke="{DynamicResource FocusRecordLocalIcon}" StrokeThickness="1.8" StrokeLineJoin="Round" />
-                                    <Ellipse Width="2" Height="2" Canvas.Left="6" Canvas.Top="17" Fill="{DynamicResource FocusRecordLocalIcon}" />
-                                    <Ellipse Width="2" Height="2" Canvas.Left="16" Canvas.Top="17" Fill="{DynamicResource FocusRecordLocalIcon}" />
-                                </Canvas>
-                            </Viewbox>
-                            <Viewbox Width="22" Height="22" Margin="0,0,9,0">
-                                <Viewbox.Style>
-                                    <Style TargetType="Viewbox">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <MultiDataTrigger>
-                                                <MultiDataTrigger.Conditions>
-                                                    <Condition Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.LocalSaved}" />
-                                                    <Condition Binding="{Binding CompletionRecordStatus.IsOffline}" Value="True" />
-                                                </MultiDataTrigger.Conditions>
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </MultiDataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Viewbox.Style>
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M2,10 A15,15 0 0 1 22,10 M5,13 A10.5,10.5 0 0 1 19,13 M8.5,16 A5.4,5.4 0 0 1 15.5,16 M3,3 L21,21"
+                                    <Path x:Name="CompletionCloudOffOutline"
+                                          Data="M6.5,19 C3.7,19 2,17.1 2,14.6 C2,12.3 3.6,10.4 5.8,10 C6,9.1 6.3,8.3 6.8,7.6 M9.2,5.2 C10.1,4.7 11,4.5 12,4.5 C15.2,4.5 17.8,6.7 18.3,10 C20.5,10.5 22,12.2 22,14.4 C22,15.6 21.6,16.6 20.8,17.4 M6.5,19 H10.4 M13.1,19 H13.2 M3,3 L21,21"
                                           Stroke="{DynamicResource FocusRecordOfflineIcon}" StrokeThickness="1.8"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                    <Ellipse Width="2.4" Height="2.4" Canvas.Left="10.8" Canvas.Top="18" Fill="{DynamicResource FocusRecordOfflineIcon}" />
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                 </Canvas>
                             </Viewbox>
-                            <TextBlock x:Name="CompletionRecordStatusText" VerticalAlignment="Center" FontSize="13" FontWeight="Medium"
-                                       Foreground="{DynamicResource FocusRecordStatusText}">
+                            <Viewbox x:Name="CompletionSyncedCloudIcon" Width="24" Height="24">
+                                <Viewbox.Style>
+                                    <Style TargetType="Viewbox">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Synced}">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Viewbox.Style>
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="CompletionCloudCheckOutline" Data="M6.5,19 C3.7,19 2,17.1 2,14.6 C2,12.3 3.6,10.4 5.8,10 C6.4,6.7 8.9,4.5 12,4.5 C15.2,4.5 17.8,6.7 18.3,10 C20.5,10.5 22,12.2 22,14.4 C22,17 20.2,19 17.5,19 Z"
+                                          Stroke="{DynamicResource FocusRecordSyncedIcon}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                                    <Path Data="M8,13.5 L10.8,16 L16.2,10.5" Stroke="{DynamicResource FocusRecordSyncedIcon}"
+                                          StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                            <Border x:Name="CompletionRecordStatusDivider" Width="1" Height="18" Margin="10,0,12,0"
+                                    Background="{DynamicResource FocusCompletionDividerBrush}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CompletionRecordStatusText" VerticalAlignment="Center"
+                                       FontFamily="{DynamicResource FontFamilyPrimary}" FontSize="{DynamicResource BodyFontSize}"
+                                       FontWeight="{DynamicResource FontWeightSemiBold}" Foreground="{DynamicResource FocusRecordStatusText}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="{DynamicResource FocusRecordSavedLocal}" />
+                                        <Setter Property="Text" Value="{DynamicResource FocusRecordSavedLocal}"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Uploading}">
-                                                <Setter Property="Text" Value="{DynamicResource FocusRecordSyncing}" />
-                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Synced}">
-                                                <Setter Property="Text" Value="{DynamicResource FocusRecordSynced}" />
+                                                <Setter Property="Text" Value="{DynamicResource FocusRecordSynced}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>

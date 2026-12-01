@@ -143,24 +143,27 @@ internal sealed class TrayApplication : IDisposable
                 if (!_disposed) ShowExitFailure(ticket.Error ?? "强制专注期间暂无法退出，请在专注结束后重试。");
                 return;
             }
-            phase = "close-desktop";
-            using var process = _desktopLauncher.FindRunningDesktop();
-            TrayExitDiagnostics.Record(phase, $"desktopPid={process?.Id}");
-            if (process is not null)
+            if (!_stateClient.HasCommittedExit)
             {
-                if (!await Task.Run(() => DesktopWindowCommands.TryRequestExit(process.Id)) && !process.HasExited)
+                phase = "close-desktop";
+                using var process = _desktopLauncher.FindRunningDesktop();
+                TrayExitDiagnostics.Record(phase, $"desktopPid={process?.Id}");
+                if (process is not null)
                 {
-                    TrayExitDiagnostics.Record(phase, "Desktop did not accept the exit request.");
-                    ShowExitFailure("桌面程序未接受退出请求，可能仍在强制专注或暂时无法响应。请在桌面窗口确认后重试。");
-                    return;
-                }
+                    if (!await Task.Run(() => DesktopWindowCommands.TryRequestExit(process.Id)) && !process.HasExited)
+                    {
+                        TrayExitDiagnostics.Record(phase, "Desktop did not accept the exit request.");
+                        ShowExitFailure("桌面程序未接受退出请求，可能仍在强制专注或暂时无法响应。请在桌面窗口确认后重试。");
+                        return;
+                    }
 
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await process.WaitForExitAsync(timeout.Token);
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    await process.WaitForExitAsync(timeout.Token);
+                }
+                phase = "commit-service-exit";
+                TrayExitDiagnostics.Record(phase, $"servicePid={ticket.ServiceProcessId}");
+                await _stateClient.CommitServiceExitAsync(ticket);
             }
-            phase = "commit-service-exit";
-            TrayExitDiagnostics.Record(phase, $"servicePid={ticket.ServiceProcessId}");
-            await _stateClient.CommitServiceExitAsync(ticket);
             serviceExitCommitted = true;
             phase = "wait-service-stop";
             TrayExitDiagnostics.Record(phase, "Service acknowledged the exit request.");
@@ -174,7 +177,7 @@ internal sealed class TrayApplication : IDisposable
             or IpcConnectionException or IpcRemoteException or IpcProtocolException)
         {
             TrayExitDiagnostics.Record(phase, error: error);
-            ShowExitFailure("程序尚未完成保存或后台服务停止，请稍后重试。\n" + error.Message);
+            ShowExitFailure(FormatExitFailure(phase, error));
         }
         finally
         {
@@ -185,6 +188,18 @@ internal sealed class TrayApplication : IDisposable
     }
 
     private static void ShowExitFailure(string message) => MessageBox.Show(message, "专注时光", MessageBoxButton.OK, MessageBoxImage.Information);
+
+    internal static string FormatExitFailure(string phase, Exception error) => phase switch
+    {
+        "prepare" when error is IpcConnectionException => "无法连接本地后台服务，重试未成功。无法确认强制专注、待恢复任务和数据保存状态，已保留退出保护。\n" + error.Message,
+        "prepare" when error is OperationCanceledException => "本地后台服务退出准备超时（30 秒），状态尚未确认，已保留退出保护。",
+        "prepare" => "本地后台服务未能完成退出安全检查，已保留退出保护。\n" + error.Message,
+        "close-desktop" => "桌面程序尚未完成保存并退出，请查看桌面窗口中的保存提示后重试。\n" + error.Message,
+        "commit-service-exit" => "未能确认后台服务已接受退出请求，已保留托盘。请稍后重试。\n" + error.Message,
+        "wait-service-stop" when error is OperationCanceledException => "等待后台服务停止超时（30 秒），已保留托盘。请稍后重试。",
+        "wait-service-stop" => "无法确认后台服务已停止，已保留托盘。\n" + error.Message,
+        _ => "退出尚未完成，请稍后重试。\n" + error.Message
+    };
 
     public void Dispose()
     {
@@ -226,6 +241,12 @@ public sealed class TrayStateClient : IAsyncDisposable
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(3);
     private readonly NamedPipeIpcClient _client;
+    private NamedPipeIpcClient _exitClient;
+    private readonly string? _pipeName;
+    private readonly Func<CancellationToken, Task> _recoverService;
+    private readonly TimeSpan _preparationTimeout;
+    private ApplicationExitTicket? _committedExitTicket;
+    private bool _commitAttempted;
     private readonly CancellationTokenSource _cts = new();
     private readonly Func<int, CancellationToken, Task> _waitForServiceExit;
     private LocalDataSnapshotDto? _snapshot;
@@ -233,9 +254,20 @@ public sealed class TrayStateClient : IAsyncDisposable
     private FocusFeatureAccess? _focusFeatureAccess;
 
     public TrayStateClient(string? pipeName = null, Func<int, CancellationToken, Task>? waitForServiceExit = null)
+        : this(pipeName, waitForServiceExit, token => ServiceProcessLifecycle.RecoverForExitAsync(token), TimeSpan.FromSeconds(30))
     {
+    }
+
+    internal TrayStateClient(string? pipeName, Func<int, CancellationToken, Task>? waitForServiceExit,
+        Func<CancellationToken, Task> recoverService, TimeSpan preparationTimeout)
+    {
+        _pipeName = pipeName;
+        _recoverService = recoverService;
+        _preparationTimeout = preparationTimeout;
         _waitForServiceExit = waitForServiceExit ?? ServiceProcessLifecycle.WaitForExitAsync;
         _client = new NamedPipeIpcClient(IpcClientRole.Agent, pipeName);
+        // Popup refresh/reconnect must never replace the connection owning an exit reservation.
+        _exitClient = new NamedPipeIpcClient(IpcClientRole.Agent, pipeName);
         _client.EventReceived += Client_EventReceived;
         _client.Disconnected += (_, _) =>
         {
@@ -254,17 +286,55 @@ public sealed class TrayStateClient : IAsyncDisposable
         _snapshot?.FocusSessions.Any(IsActiveForced) == true;
 
     public Task StartAsync() => RefreshAsync();
+    internal bool HasCommittedExit => _committedExitTicket is not null;
 
     internal async Task<ApplicationExitTicket> PrepareExitAsync()
     {
-        await _client.ConnectAsync(RequestTimeout, _cts.Token);
-        return await _client.SendAsync<EmptyPayload, ApplicationExitTicket>(ApplicationExitIpc.Prepare,
-            new(), TimeSpan.FromSeconds(15), _cts.Token);
+        // A second click after a stop timeout must only recheck shutdown, never restart the service.
+        if (_committedExitTicket is { } committed) return committed;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        deadline.CancelAfter(_preparationTimeout);
+        try
+        {
+            return await PrepareOnceAsync(deadline.Token);
+        }
+        catch (Exception error) when (!_commitAttempted && !deadline.IsCancellationRequested &&
+            (error is IpcConnectionException || error is IpcRemoteException { Error.Code: IpcErrorCode.TimedOut }))
+        {
+            TrayExitDiagnostics.Record("prepare-recover", error: error);
+            // Abandon uncertain/connection-owned reservations before making a fresh request.
+            await _exitClient.DisposeAsync();
+            _exitClient = new NamedPipeIpcClient(IpcClientRole.Agent, _pipeName);
+            using var recovery = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            recovery.CancelAfter(TimeSpan.FromSeconds(8));
+            try { await _recoverService(recovery.Token).WaitAsync(recovery.Token); }
+            catch (Exception recoveryError) when (recoveryError is InvalidOperationException or
+                System.ComponentModel.Win32Exception or OperationCanceledException or System.ServiceProcess.TimeoutException)
+            {
+                // Recovery failure is not permission to quit. A fresh pipe may still be available
+                // (including a developer console service, which SCM cannot start).
+                TrayExitDiagnostics.Record("prepare-recover-failed", error: recoveryError);
+            }
+            deadline.Token.ThrowIfCancellationRequested();
+            return await PrepareOnceAsync(deadline.Token);
+        }
     }
 
-    internal Task CommitServiceExitAsync(ApplicationExitTicket ticket) =>
-        _client.SendAsync<ApplicationExitCommand, EmptyPayload>(ApplicationExitIpc.Commit,
+    private async Task<ApplicationExitTicket> PrepareOnceAsync(CancellationToken token)
+    {
+        await _exitClient.ConnectAsync(RequestTimeout, token);
+        return await _exitClient.SendAsync<EmptyPayload, ApplicationExitTicket>(ApplicationExitIpc.Prepare,
+            new(), TimeSpan.FromSeconds(15), token);
+    }
+
+    internal async Task CommitServiceExitAsync(ApplicationExitTicket ticket)
+    {
+        if (_committedExitTicket == ticket) return;
+        _commitAttempted = true;
+        await _exitClient.SendAsync<ApplicationExitCommand, EmptyPayload>(ApplicationExitIpc.Commit,
             new(ticket.Ticket), RequestTimeout, _cts.Token);
+        _committedExitTicket = ticket;
+    }
 
     internal async Task WaitForServiceStopAsync(int serviceProcessId)
     {
@@ -275,8 +345,8 @@ public sealed class TrayStateClient : IAsyncDisposable
 
     internal async Task CancelExitAsync()
     {
-        if (!_client.IsConnected) return;
-        try { await _client.SendAsync<EmptyPayload, EmptyPayload>(ApplicationExitIpc.Cancel, new(), RequestTimeout, _cts.Token); }
+        if (!_exitClient.IsConnected) return;
+        try { await _exitClient.SendAsync<EmptyPayload, EmptyPayload>(ApplicationExitIpc.Cancel, new(), RequestTimeout, _cts.Token); }
         catch (Exception error) when (error is IpcConnectionException or IpcRemoteException or IpcProtocolException or OperationCanceledException or ObjectDisposedException)
         { TrayExitDiagnostics.Record("cancel", error: error); }
     }
@@ -364,6 +434,7 @@ public sealed class TrayStateClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
+        await _exitClient.DisposeAsync();
         await _client.DisposeAsync();
         _cts.Dispose();
     }

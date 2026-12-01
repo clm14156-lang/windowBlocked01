@@ -28,10 +28,10 @@
     <SolidColorBrush x:Key="FocusCompletionDividerBrush" Color="#D5DAE2" />
     <SolidColorBrush x:Key="FocusRecordStatusBackground" Color="#D9FFFFFF" />
     <SolidColorBrush x:Key="FocusRecordStatusBorder" Color="#B8D7E1EA" />
-    <SolidColorBrush x:Key="FocusRecordStatusText" Color="#1F2937" />
-    <SolidColorBrush x:Key="FocusRecordSyncedIcon" Color="#379A74" />
+    <SolidColorBrush x:Key="FocusRecordStatusText" Color="#18212F" />
+    <SolidColorBrush x:Key="FocusRecordSyncedIcon" Color="#28CD2C" />
     <SolidColorBrush x:Key="FocusRecordSyncingIcon" Color="#448FAC" />
-    <SolidColorBrush x:Key="FocusRecordOfflineIcon" Color="#A55A12" />
+    <SolidColorBrush x:Key="FocusRecordOfflineIcon" Color="#FF9B00" />
     <SolidColorBrush x:Key="FocusRecordLocalIcon" Color="#74859A" />
     <SolidColorBrush x:Key="FocusCountdownBrush" Color="#18212F" />
     <SolidColorBrush x:Key="FocusTargetBrush" Color="#374151" />

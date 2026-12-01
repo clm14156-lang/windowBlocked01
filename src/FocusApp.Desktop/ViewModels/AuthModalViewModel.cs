@@ -2,6 +2,8 @@ using System.ComponentModel;
 using FocusApp.Desktop.Services.Cloud;
 using System.IO;
 using System.Net.Http;
+using System.Net.Mail;
+using System.Text.RegularExpressions;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
@@ -14,6 +16,8 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
     private bool _isOpen;
     private string _loginAccount = string.Empty;
     private string _loginPassword = string.Empty;
+    private string _loginEmailError = "";
+    private string _loginPasswordError = "";
     private readonly IAccountClient _accounts;
     private bool _hasLoginError;
     private bool _isBusy;
@@ -39,7 +43,7 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
                 else ObserveSessionEnded(sessions.LastSessionEndCode);
             };
         CloseCommand = new RelayCommand<object>(_ => Close());
-        LoginCommand = new AsyncCommand(() => RunAsync(LoginAsync));
+        LoginCommand = new AsyncCommand(() => !IsBusy && ValidateLogin() ? RunAsync(LoginAsync) : Task.CompletedTask);
         RefreshCaptchaCommand = new AsyncCommand(() => RunAsync(RefreshCaptchaAsync));
         OpenRegistrationWebsiteCommand = new RelayCommand<object>(_ => OpenWebsite(AccountWebsiteLinks.Registration));
         OpenRecoveryWebsiteCommand = new RelayCommand<object>(_ => OpenWebsite(AccountWebsiteLinks.PasswordRecovery));
@@ -78,6 +82,7 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
         {
             var emailChanged = !string.Equals(_loginAccount.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase);
             if (!SetField(ref _loginAccount, value)) return;
+            LoginEmailError = "";
             if (emailChanged) ClearCaptcha();
             if (HasLoginError) ResetFeedback();
         }
@@ -88,7 +93,9 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
         get => _loginPassword;
         set
         {
-            if (SetField(ref _loginPassword, value) && HasLoginError) ResetFeedback();
+            if (!SetField(ref _loginPassword, value)) return;
+            LoginPasswordError = "";
+            if (HasLoginError) ResetFeedback();
         }
     }
 
@@ -99,6 +106,8 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
     }
 
     public bool IsLoggingIn { get => _isLoggingIn; private set => SetField(ref _isLoggingIn, value); }
+    public string LoginEmailError { get => _loginEmailError; private set => SetField(ref _loginEmailError, value); }
+    public string LoginPasswordError { get => _loginPasswordError; private set => SetField(ref _loginPasswordError, value); }
     public bool RequiresCaptcha => _captchaChallengeId is not null;
     public BitmapSource? CaptchaImage { get => _captchaImage; private set => SetField(ref _captchaImage, value); }
     public string CaptchaText
@@ -141,6 +150,20 @@ public sealed class AuthModalViewModel : INotifyPropertyChanged
     {
         HasLoginError = false;
         StatusMessage = "";
+        LoginEmailError = "";
+        LoginPasswordError = "";
+    }
+
+    private bool ValidateLogin()
+    {
+        ResetFeedback();
+        var email = LoginAccount.Trim();
+        if (email.Length > 254 || !MailAddress.TryCreate(email, out var address) || address.Address != email ||
+            !Regex.IsMatch(address.Host, @"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$",
+                RegexOptions.CultureInvariant | RegexOptions.NonBacktracking))
+            LoginEmailError = "邮箱格式不正确，请输入有效的邮箱地址";
+        if (string.IsNullOrWhiteSpace(LoginPassword)) LoginPasswordError = "请输入密码";
+        return LoginEmailError.Length == 0 && LoginPasswordError.Length == 0;
     }
 
     private async Task LoginAsync()

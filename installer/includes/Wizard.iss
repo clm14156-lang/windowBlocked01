@@ -11,6 +11,9 @@ var
   Navigating, ClientCopyStarted, PathExpanded: Boolean;
   DefaultInstallDirectory, LogoPath: String;
   ServiceWorkDone: Int64;
+  StagingBytesDone, StagingBytesTotal, StagingSectionBytes, StagingSectionTotal: Int64;
+  StagingSectionDone, StagingSectionCount: Integer;
+  StagingSectionName: String;
   LastPercent: Integer;
 
 function SelectInstallDirectory(const Selected: String): Boolean; forward;
@@ -181,6 +184,8 @@ begin
   DrawRounded(Canvas, 0, 0, FillWidth, Height, 3, Orange, Orange);
   ProgressBar.Invalidate;
   PercentLabel.Caption := IntToStr(Percent) + '%';
+  ProgressBar.Update;
+  PercentLabel.Update;
 end;
 
 procedure SetInstallStatus(const Status: String);
@@ -410,17 +415,66 @@ begin
   SetInstallStatus('正在解包后台服务文件...');
 end;
 
+function InstallWorkTotal: Int64;
+begin
+  Result := StagingBytesTotal + 2 * Int64(ServiceBytes) + ClientBytes + HelperBytes;
+end;
+
+function StagingMegabytes(Bytes: Int64): String;
+begin
+  Result := IntToStr(Bytes div 1048576) + '.' + IntToStr(((Bytes mod 1048576) * 10) div 1048576);
+end;
+
+procedure ShowStagingFileProgress;
+begin
+  SetProgress((StagingBytesDone * 100) div InstallWorkTotal);
+  SetInstallStatus('正在解包' + StagingSectionName + ' ' + IntToStr(StagingSectionDone) + '/' +
+    IntToStr(StagingSectionCount) + '（' + StagingMegabytes(StagingSectionBytes) + '/' +
+    StagingMegabytes(StagingSectionTotal) + ' MB）');
+end;
+
+procedure BeginStagingSection(const Name: String; Count: Integer; Bytes: Int64);
+begin
+  StagingSectionName := Name;
+  StagingSectionCount := Count;
+  StagingSectionTotal := Bytes;
+  StagingSectionDone := 0;
+  StagingSectionBytes := 0;
+  ShowStagingFileProgress;
+  Log('FOCUSTIME_EXTRACTION_BEGIN: ' + Name);
+end;
+
+procedure StagedFileCompleted(Bytes: Int64);
+begin
+  StagingBytesDone := StagingBytesDone + Bytes;
+  StagingSectionBytes := StagingSectionBytes + Bytes;
+  StagingSectionDone := StagingSectionDone + 1;
+  if (StagingSectionBytes > StagingSectionTotal) or (StagingSectionDone > StagingSectionCount) then
+    RaiseException('解包文件清单与安装包不一致。');
+  ShowStagingFileProgress;
+  Log('FOCUSTIME_EXTRACTION_PROGRESS: ' + IntToStr(StagingSectionDone) + '/' +
+    IntToStr(StagingSectionCount) + ' bytes=' + IntToStr(StagingSectionBytes) + '/' +
+    IntToStr(StagingSectionTotal) + ' overall=' + IntToStr(LastPercent));
+end;
+
+procedure EndStagingSection;
+begin
+  if (StagingSectionDone <> StagingSectionCount) or (StagingSectionBytes <> StagingSectionTotal) then
+    RaiseException('安装文件解包不完整。');
+  Log('FOCUSTIME_EXTRACTION_END: ' + StagingSectionName);
+end;
+
 procedure ShowServiceCopyProgress;
 begin
   ServiceWorkDone := ServiceBytes;
-  SetProgress((ServiceWorkDone * 100) div (2 * Int64(ServiceBytes) + ClientBytes + HelperBytes));
+  SetProgress(((StagingBytesDone + ServiceWorkDone) * 100) div InstallWorkTotal);
   SetInstallStatus('正在复制后台服务文件...');
 end;
 
 procedure ShowServiceRegistrationProgress;
 begin
   ServiceWorkDone := 2 * Int64(ServiceBytes);
-  SetProgress((ServiceWorkDone * 100) div (2 * Int64(ServiceBytes) + ClientBytes + HelperBytes));
+  SetProgress(((StagingBytesDone + ServiceWorkDone) * 100) div InstallWorkTotal);
   SetInstallStatus('正在安装后台服务...');
 end;
 
@@ -436,8 +490,8 @@ var
 begin
   if not ClientCopyStarted or (MaxProgress <= 0) then Exit;
   ClientWork := (Int64(ClientBytes + HelperBytes) * CurProgress) div MaxProgress;
-  Total := 2 * Int64(ServiceBytes) + ClientBytes + HelperBytes;
-  Percent := ((ServiceWorkDone + ClientWork) * 100) div Total;
+  Total := InstallWorkTotal;
+  Percent := ((StagingBytesDone + ServiceWorkDone + ClientWork) * 100) div Total;
   if Percent > 99 then Percent := 99;
   if Percent > LastPercent then SetProgress(Percent);
 end;

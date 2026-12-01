@@ -329,6 +329,18 @@
                     </Button>
                 </Grid>
             </Border>
+            <TextBlock x:Name="CustomTimeInputMessage" Text="{Binding InputMessage}" Margin="0,6,0,0"
+                       FontSize="12" Foreground="{DynamicResource Danger}" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+                            <DataTrigger Binding="{Binding IsCustomDurationExpanded}" Value="False"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </StackPanel>
     </Border>
 </UserControl>

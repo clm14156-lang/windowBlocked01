@@ -317,6 +317,16 @@ begin
   if not Result then SuppressibleMsgBox(LifecycleDetail, mbError, MB_OK, IDOK);
 end;
 
+procedure ExtractStagedFile(const Pattern: String; Bytes: Int64);
+begin
+  if ExtractTemporaryFiles(Pattern) <> 1 then RaiseException('安装文件解包失败：' + Pattern);
+  { Paint real completed work after the native extractor returns. No timer or
+    input-message pump is introduced, so extraction cannot be reentered. }
+  StagedFileCompleted(Bytes);
+end;
+
+#include ExtractionPlan
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Verified: Boolean;
@@ -340,15 +350,19 @@ begin
     if LifecycleDetail = '' then
     begin
       PreparingStarted := True;
-      ShowServiceStagingProgress;
-      if ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\service-staging\*') <> {#ServiceFileCount} then
-        LifecycleDetail := '后台服务文件释放不完整。请重新获取安装包。';
+      StagingBytesDone := 0;
+      StagingBytesTotal := ServiceBytes;
+      if UserClientMode then StagingBytesTotal := StagingBytesTotal + ClientBytes;
+      BeginStagingSection('后台服务文件', {#ServiceFileCount}, ServiceBytes);
+      ExtractServiceStaging;
+      EndStagingSection;
       if UserClientMode then
       begin
-        if (ExtractTemporaryFiles('{tmp}\FocusTimeTransaction\client-staging\*') <> {#ClientFileCount}) or
-           ({#ClientFileCount} = 0) then
-          LifecycleDetail := '客户端或服务文件释放不完整。请重新获取安装包。';
+        BeginStagingSection('客户端文件', {#ClientFileCount}, ClientBytes);
+        ExtractClientStaging;
+        EndStagingSection;
       end;
+      SetInstallStatus('解包完成，正在检查安装环境...');
       if (LifecycleDetail = '') and RecoverUnfinishedInstallation and
           RunLifecycle('Prepare', TemporaryLifecycle, PreparedDirectory) then
       begin
@@ -388,7 +402,7 @@ begin
   Applying := True;
   try
     try
-      ShowServiceStagingProgress;
+      SetInstallStatus('正在准备后台服务...');
       { The service payload was staged and preflighted before stopping the old service. }
       if not CancelRequested then Applied := RunLifecycle('Install', TemporaryLifecycle, PreparedDirectory);
       if Applied and UserClientMode and not CancelRequested then

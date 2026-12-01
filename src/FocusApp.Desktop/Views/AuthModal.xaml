@@ -59,6 +59,20 @@
             <Setter Property="FontWeight" Value="{DynamicResource BodyMediumFontWeight}" />
             <Setter Property="Padding" Value="8,0" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent">
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentPressed}" /></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentPressed}" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentPressed}" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
             <Setter Property="ContentTemplate">
                 <Setter.Value>
                     <DataTemplate>
@@ -69,6 +83,15 @@
                     </DataTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="LoginFieldErrorStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+            <Setter Property="Margin" Value="3,5,0,0" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Style.Triggers>
+                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="LoginSubmitStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource PrimaryActionButtonStyle}">
             <Setter Property="Height" Value="40" />
@@ -150,6 +173,8 @@
                         </Grid>
                     </Border>
 
+                    <TextBlock x:Name="LoginEmailError" Text="{Binding LoginEmailError}" Style="{StaticResource LoginFieldErrorStyle}"
+                               AutomationProperties.LiveSetting="Polite" />
                     <Border x:Name="LoginPasswordField" Margin="0,12,0,0" Style="{StaticResource LoginFieldStyle}">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -194,6 +219,8 @@
                         </Grid>
                     </Border>
 
+                    <TextBlock x:Name="LoginPasswordError" Text="{Binding LoginPasswordError}" Style="{StaticResource LoginFieldErrorStyle}"
+                               AutomationProperties.LiveSetting="Polite" />
                     <Grid x:Name="LoginCaptchaArea" Margin="0,12,0,0">
                         <Grid.Style>
                             <Style TargetType="Grid">
@@ -340,7 +367,7 @@
                     </StackPanel>
                 </Button>
 
-                <Grid Margin="0,16,0,0">
+                <Grid Margin="0,4,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <!-- Default product version for development builds and installer publishing. -->
+    <Version Condition="'$(Version)' == ''">0.3.4</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

@@ -13,10 +13,14 @@ internal interface IDesktopProcessLauncher
 internal sealed class DesktopProcessLauncher : IDesktopProcessLauncher
 {
     private readonly int _sessionId;
+    private readonly string _baseDirectory;
     private readonly object _launchGate = new();
 
-    public DesktopProcessLauncher()
+    public DesktopProcessLauncher() : this(AppContext.BaseDirectory) { }
+
+    internal DesktopProcessLauncher(string baseDirectory)
     {
+        _baseDirectory = baseDirectory;
         using var current = Process.GetCurrentProcess();
         _sessionId = current.SessionId;
     }
@@ -69,13 +73,27 @@ internal sealed class DesktopProcessLauncher : IDesktopProcessLauncher
         }
     }
 
-    private static string DesktopPath()
+    private string DesktopPath() => ResolveDesktopPath(_baseDirectory);
+
+    internal static string ResolveDesktopPath(string baseDirectory)
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "FocusApp.Desktop.exe");
+        var output = new DirectoryInfo(Path.GetFullPath(baseDirectory));
+        var path = Path.Combine(output.FullName, "FocusApp.Desktop.exe");
         if (File.Exists(path)) return path;
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent?.Name is "Release" ? "Release" : "Debug";
-        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..",
-            "FocusApp.Desktop", "bin", configuration, "net8.0-windows", "FocusApp.Desktop.exe"));
+
+        // Development outputs are bin/<configuration>/<TFM>[/<RID>]. Match the
+        // running Agent's output, rather than falling back to an older framework.
+        var framework = output.Name.StartsWith("net", StringComparison.OrdinalIgnoreCase) ? output : output.Parent;
+        var configuration = framework?.Parent;
+        var project = configuration?.Parent?.Parent;
+        if (framework?.Name.StartsWith("net", StringComparison.OrdinalIgnoreCase) != true ||
+            configuration?.Name is not ("Debug" or "Release") || configuration.Parent?.Name != "bin" ||
+            project?.Name != "FocusApp.Agent" || project.Parent is null)
+            return path;
+
+        var desktopOutput = Path.Combine(project.Parent.FullName, "FocusApp.Desktop", "bin", configuration.Name, framework.Name);
+        if (framework.FullName != output.FullName) desktopOutput = Path.Combine(desktopOutput, output.Name);
+        return Path.Combine(desktopOutput, "FocusApp.Desktop.exe");
     }
 
     public void OpenDesktop()

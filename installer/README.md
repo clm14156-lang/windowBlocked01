@@ -5,10 +5,12 @@
 在仓库根目录运行以下命令生成未签名的内部测试包。编译需要 `global.json` 固定的 .NET SDK 及 Inno Setup 7。
 
 ```powershell
-.\installer\Publish-Installer.ps1 -Version 0.1.9 -UnsignedTestBuild -InnoCompiler 'C:\Program Files\Inno Setup 7\ISCC.exe'
+.\installer\Publish-Installer.ps1 -UnsignedTestBuild -InnoCompiler 'C:\Program Files\Inno Setup 7\ISCC.exe'
 ```
 
 固定输出目录为 `.codex-build\installer\dist`。脚本会重新发布 Desktop、Agent 和 Service，校验同名文件，打包 Windows x64 自包含安装程序。省略 `-InnoCompiler` 时会查找项目临时工具目录和系统常用安装位置。
+
+产品版本统一在仓库根目录 `Directory.Build.props` 的 `Version` 中维护。正常开发构建和未指定 `-Version` 的打包默认使用此值；关于应用弹窗读取当前 Desktop 程序集中的构建版本，不单独维护 UI 版本号。正常发布前先更新这一项目级版本，使开发构建、发布程序与安装包保持一致。临时构建仍可显式传入 `-Version major.minor.patch`，该值同时用于三个程序和安装包，但不会写回项目默认版本；对应开发构建可使用 `dotnet build -p:Version=major.minor.patch`。
 
 正式构建还须显式传入 `-MembershipUrl https://实际官网域名/membership/`。账号菜单的会员中心直接打开该页面，功能页的会员购买入口也复用该地址。打包器将地址写入安装清单中的 `FocusTime.MembershipUrl.txt`，要求 HTTPS，不接受凭据、查询参数或片段；缺少地址时停止正式发布。开发环境可设置 `FOCUSTIME_MEMBERSHIP_URL`，正式版忽略环境覆盖。
 

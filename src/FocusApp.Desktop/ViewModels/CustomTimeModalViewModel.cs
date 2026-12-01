@@ -17,6 +17,7 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
     private bool _isOpen;
     private bool _isCustomDurationExpanded;
     private string _minutesInput = string.Empty;
+    private string _inputMessage = string.Empty;
 
     public CustomTimeModalViewModel(Func<int, bool> confirm, IEnumerable<HomeDurationOptionViewModel>? commonTimes = null,
         Action<IReadOnlyList<int>, int>? saveSelection = null, Action<int>? deleteTime = null,
@@ -30,13 +31,18 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
         _savedSelection = savedSelection ?? (() => CommonTimes.Where(option => option.IsSelected));
         _deleteTime = deleteTime ?? (_ => { });
         CancelCommand = new RelayCommand<object>(_ => Close());
-        _confirmCommand = new RelayCommand<object>(_ => Confirm(), _ => IsDurationValid);
+        _confirmCommand = new RelayCommand<object>(_ => Confirm(), _ => IsDurationValid || CommonTimes.Count >= 9);
         ConfirmCommand = _confirmCommand;
         ToggleEditCommand = new RelayCommand<object>(_ => IsEditing = !IsEditing);
         CompleteEditCommand = new RelayCommand<object>(_ => IsEditing = false);
         DeleteTimeCommand = new RelayCommand<HomeDurationOptionViewModel>(DeleteTime);
         SelectTimeCommand = new RelayCommand<HomeDurationOptionViewModel>(SelectTime);
-        ToggleCustomDurationCommand = new RelayCommand<object>(_ => IsCustomDurationExpanded = !IsCustomDurationExpanded);
+        ToggleCustomDurationCommand = new RelayCommand<object>(_ =>
+        {
+            var wasEditing = IsEditing;
+            IsEditing = false;
+            IsCustomDurationExpanded = wasEditing || !IsCustomDurationExpanded;
+        });
         RestoreSelection();
     }
 
@@ -112,8 +118,14 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
         set
         {
             value ??= string.Empty;
+            if (value.Length > 0 && value.All(char.IsAsciiDigit))
+            {
+                var digits = value.TrimStart('0');
+                if (digits.Length > 3 || (int.TryParse(digits, out var minutes) && minutes > 480)) value = "480";
+            }
             if (_minutesInput == value) return;
             _minutesInput = value;
+            InputMessage = string.Empty;
             OnPropertyChanged();
             OnPropertyChanged(nameof(Minutes));
             OnPropertyChanged(nameof(IsDurationValid));
@@ -124,8 +136,15 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
     public bool IsDurationValid => !string.IsNullOrEmpty(MinutesInput) &&
         MinutesInput.All(char.IsAsciiDigit) && Minutes is >= 5 and <= 480;
 
+    public string InputMessage
+    {
+        get => _inputMessage;
+        private set { if (_inputMessage == value) return; _inputMessage = value; OnPropertyChanged(); }
+    }
+
     public void Open()
     {
+        InputMessage = string.Empty;
         IsEditing = false;
         IsCustomDurationExpanded = false;
         RestoreSelection();
@@ -135,6 +154,7 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
 
     private void Close()
     {
+        InputMessage = string.Empty;
         IsEditing = false;
         IsCustomDurationExpanded = false;
         RestoreSelection();
@@ -143,10 +163,19 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
 
     private void Confirm()
     {
+        if (IsDurationValid && CommonTimes.Any(option => option.Minutes == Minutes))
+        {
+            InputMessage = "该时间已存在，请勿重复添加。";
+            return;
+        }
+        if (CommonTimes.Count >= 9)
+        {
+            InputMessage = "已达到上限（9/9）";
+            return;
+        }
         if (!IsDurationValid) return;
         var minutes = Minutes;
-        var isNewTime = CommonTimes.All(option => option.Minutes != minutes);
-        if (isNewTime && !_confirm(minutes)) return;
+        if (!_confirm(minutes)) return;
         MinutesInput = string.Empty;
         InputResetRequested?.Invoke(this, EventArgs.Empty);
     }
@@ -165,6 +194,7 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
         _selectedMinutes.Remove(option.Minutes);
         _deleteTime(option.Minutes);
         CommonTimes.Remove(option);
+        InputMessage = string.Empty;
         RefreshSelection();
     }
 
@@ -188,6 +218,7 @@ public sealed class CustomTimeModalViewModel : INotifyPropertyChanged
         foreach (var option in CommonTimes)
             option.IsSelectedInCustomTime = _selectedMinutes.Contains(option.Minutes);
         OnPropertyChanged(nameof(SelectedMinutes));
+        _confirmCommand.NotifyCanExecuteChanged();
     }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)

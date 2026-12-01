@@ -13,8 +13,8 @@ public sealed class AboutAppModalViewModel : INotifyPropertyChanged
         OpenLinkCommand = new RelayCommand<string>(OpenLink);
         var assembly = typeof(AboutAppModalViewModel).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
-            ?? assembly.GetName().Version?.ToString(3) ?? "1.0.0";
-        Version = $"v{version}";
+            ?? assembly.GetName().Version?.ToString(3);
+        Version = string.IsNullOrWhiteSpace(version) ? "版本信息不可用" : $"v{version}";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
