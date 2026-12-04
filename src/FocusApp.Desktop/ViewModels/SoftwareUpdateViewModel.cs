@@ -30,7 +30,7 @@ public sealed class SoftwareUpdateViewModel : INotifyPropertyChanged, IDisposabl
     private int startupCheckStarted;
     private bool downloading;
     private UpdateProgress? downloadProgress;
-    public static readonly TimeSpan CheckInterval = TimeSpan.FromDays(5);
+    public static readonly TimeSpan CheckInterval = TimeSpan.FromDays(7);
     public DateTimeOffset? LastSuccessfulCheckUtc { get; private set; }
     private bool installationStarted;
     private string title = "软件更新";
@@ -85,6 +85,7 @@ public sealed class SoftwareUpdateViewModel : INotifyPropertyChanged, IDisposabl
             var sourceName = config.Source switch
             {
                 LocalUpdateSource local => local.Identity,
+                PresignedUpdateSource presigned => presigned.Identity,
                 HttpUpdateSource http => http.Identity,
                 _ => config.Source.GetType().FullName ?? config.Source.GetType().Name
             };

@@ -225,6 +225,19 @@ public sealed partial class FocusFloatingWindowViewModel : INotifyPropertyChange
         }
     }
 
+    internal bool FinishRootTaskCreation(bool cancelEmpty = false)
+    {
+        if (_isSubmittingTask || !IsCreatingRootTask) return false;
+        if (string.IsNullOrWhiteSpace(TaskTitle))
+        {
+            if (cancelEmpty) CancelTaskCreation();
+            return false;
+        }
+        if (!SubmitTaskCreation()) return false;
+        CancelTaskCreation();
+        return true;
+    }
+
     internal void FinishSubTaskCreation()
     {
         if (_isSubmittingTask || !IsCreatingSubTask) return;

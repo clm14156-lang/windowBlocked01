@@ -10,6 +10,9 @@
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Input.Stylus.DisableStylusAndTouchSupport" Value="true" />
     <Compile Include="..\..\installer\tests\ReleaseSecurityTests.cs" Link="ReleaseSecurityTests.cs" />
     <Compile Include="..\..\installer\tests\ServiceDataMigrationTests.cs" Link="ServiceDataMigrationTests.cs" />
+    <Compile Include="..\..\installer\tests\PresignedUpdateSourceTests.cs" Link="Updates\PresignedUpdateSourceTests.cs" />
+    <Compile Include="..\..\installer\tests\PresignedUpdateTestFixture.cs" Link="Updates\PresignedUpdateTestFixture.cs" />
+    <Compile Include="..\..\scripts\functional-regression-tests\*.cs" Link="Functional\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

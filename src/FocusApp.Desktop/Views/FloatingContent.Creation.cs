@@ -67,6 +67,16 @@ public partial class FloatingContent
 
     private void InlineSubTaskInput_EditingEnded(object sender, EventArgs e) => _creationModel?.FinishSubTaskCreation();
 
+    private void RootTaskInput_EditingEnded(object sender, EventArgs e)
+    {
+        if (!IsLoaded || !IsVisible || _creationModel?.IsCreatingRootTask != true) return;
+        _creationNeedsFocus = false;
+        _creationFocusOperation?.Abort();
+        _creationModel.FinishRootTaskCreation(cancelEmpty: true);
+        // A rejected save must keep both the draft and outside-click retry handling.
+        if (_creationModel.IsCreatingRootTask && sender is SubTaskTitleInput input) input.ContinueEditing();
+    }
+
     private void TaskRow_CreationMouseEnter(object sender, MouseEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: FocusTaskViewModel task }) _hoveredCreationTask = task;
@@ -141,7 +151,7 @@ public partial class FloatingContent
             if (e.Key == Key.Enter)
             {
                 DesktopDiagnostics.RecordAction("Floating.TaskSubmit", $"TitleLength={model.TaskTitle?.Length ?? 0}");
-                var submitted = model.SubmitTaskCreation();
+                var submitted = model.IsCreatingRootTask ? model.FinishRootTaskCreation() : model.SubmitTaskCreation();
                 DesktopDiagnostics.RecordAction("Floating.TaskSubmitResult", $"Submitted={submitted}");
                 if (model.IsCreatingTask) QueueCreationFocus();
             }
@@ -219,7 +229,9 @@ public partial class FloatingContent
         var inline = _creationModel.IsCreatingSubTask || _inlineCreationPresentation;
         _inlineCreationPresentation = _creationModel.IsCreatingSubTask;
         StopCreationTimer();
-        if (inline || !IsLoaded || !IsVisible || !CreationAnimationPreference())
+        // With no task list, reserve the complete first editor before focusing it;
+        // animating its tiny clipped viewport can expose only half the input box.
+        if (inline || !_creationModel.HasDisplayedTasks || !IsLoaded || !IsVisible || !CreationAnimationPreference())
             _creationModel.SetCreationPresentation(_creationToHeight);
         else
         {

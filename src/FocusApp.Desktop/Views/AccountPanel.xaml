@@ -99,7 +99,19 @@
                     <TextBlock x:Name="AccountEmail" Margin="0,3,0,0" Text="{Binding CurrentUserEmail}"
                                ToolTip="{Binding CurrentUserEmail}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
                                FontSize="13" Foreground="{DynamicResource TextSecondary}" />
-                    <TextBlock x:Name="MembershipDetailsText" Margin="0,4,0,0"
+                    <Grid Margin="0,4,0,0">
+                        <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding AccountMembershipDetails}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Viewbox x:Name="MembershipPendingIcon" Width="16" Height="16" Margin="0,0,5,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <Viewbox.Style><Style TargetType="Viewbox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
+                                <DataTrigger Binding="{Binding AccountMembershipStatus}" Value="Pending"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                            </Style.Triggers></Style></Viewbox.Style>
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M 6,20 H 18 C 24,20 24,10 18,10 C 16,2 7,2 5,10 C -1,10 -1,20 6,20 Z M 12,9 V 13 M 12,16 V 16.2"
+                                      Stroke="{DynamicResource AccentPrimary}" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                    <TextBlock x:Name="MembershipDetailsText" Grid.Column="1" VerticalAlignment="Center"
                                Text="{Binding AccountMembershipDetails}" ToolTip="{Binding AccountMembershipDescription}"
                                TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondary}">
                         <TextBlock.Style>
@@ -112,6 +124,7 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
+                    </Grid>
                 </StackPanel>
             </Grid>
 

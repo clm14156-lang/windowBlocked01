@@ -1,63 +1,61 @@
 # 启动更新检查机制
 
-本轮按 **5 天** 实现。需求中一次“7 天”的表述按其余明确要求统一为 5 天；没有加入运行期间的软件更新轮询。
+## 检查规则
 
-## 实现
+软件首次启动、没有当前更新源的有效成功检查记录时，立即后台检查。此后仅在软件启动时判断 `UTC now - lastSuccessfulCheckUtc >= TimeSpan.FromDays(7)`：不足 7 天不请求更新源，满 7 天的下一次启动才检查。周期以成功检查完成时间为准；成功确认没有新版本也记录该时间。
 
-`App.OnStartup` 显示主窗口后，在已有 `DispatcherPriority.ContextIdle` 回调中发起 `SoftwareUpdates.InitializeOnStartupAsync()`，不等待检查完成。配置读取、缓存读取和验签、更新源检查及状态写入在后台执行，界面状态回到 WPF Dispatcher 更新。
+`App.OnStartup` 在主窗口显示后的 `DispatcherPriority.ContextIdle` 回调发起 `SoftwareUpdates.InitializeOnStartupAsync()`。同一实例通过 `Interlocked.Exchange` 保证仅执行一次；不因页面切换、打开更新面板或窗口恢复而再次检查，不增加运行期间的定时轮询。60 秒超时仅限制单次检查。
 
-首次没有有效成功记录时立即检查；此后计算 `UTC now - lastSuccessfulCheckUtc >= TimeSpan.FromDays(5)`，仅在满足条件的下一次启动检查。实例入口使用 `Interlocked.Exchange`，同一次运行最多自动检查一次；运行中跨过 5 天不会检查。单次 60 秒超时只限制本次请求，不是轮询周期。
+检查失败不刷新成功时间、不把失败当作“已是最新版”，下次启动重新尝试到期检查。已有且再次验签通过的新版本缓存继续可用；没有有效更新缓存时保持无更新入口。签名、文件哈希、版本比较、增量下载和安装维护流程继续复用现有实现。
 
-成功取得并验签检查结果后，无论有无新版本，都以完成时的 UTC 写入成功检查时间。检查失败只记诊断日志，不更改原状态文件、不弹窗；下一次启动仍可重试。到期检查失败时继续保留此前验签通过的更新提示。
+## 每次启动的缓存处理
 
-状态文件：`%LocalAppData%\FocusApp\Updates\state.json`，由 `SoftwareUpdateStateStore` 使用同目录临时文件和原子替换保存。内容包括格式版本、更新源与公钥标识、UTC 成功检查时间、原始签名清单及签名；不保存可直接执行的安装命令。恢复时再次验签，并过滤已经安装的版本。更换更新目录/HTTPS 地址或公钥、缓存损坏或不可信时，重新检查。缓存时间异常地处于未来时也重新检查。
+状态位于 `%LocalAppData%\FocusApp\Updates\state.json`，由 `SoftwareUpdateStateStore` 使用同目录临时文件及原子替换保存。仅保存格式版本、更新源及公钥标识、UTC 成功时间、原始签名清单和签名，不保存临时下载链接或安装命令。
 
-持久化范围是成功检查时间和已发现版本的签名元数据。已下载内容仍使用原有按 SHA-256 缓存；重启后重新准备会复用已验证内容，不把未经重新校验的暂存目录直接恢复为可安装状态。
+每次启动都在判断 7 天周期之前读取并校验缓存：
 
-## 界面
+1. 校验格式、更新源及公钥标识、UTC 时间；不接受未来的成功时间。
+2. 重新验签清单，仅恢复严格高于当前运行版本的更新。
+3. 相同版本和更旧版本一律过滤，升级后离线启动也不恢复旧提示。
+4. 缓存损坏、验签失败、源或公钥改变时重新检查；检查失败保持隐藏。
 
-- 没有更新：原图标和位置保留，无提示点；点击无面板和检查请求，悬停也不打开面板。
-- 有更新：橙色点可见；点击原位置展开面板，包含版本、说明、下载入口；反复开关不请求更新源，也不清除更新状态。
-- 下载中：比较本机及缓存文件后，按唯一缺失内容块计算下载总大小，读取数据时报告实际字节；显示百分比、已下载/总大小、文件准备数和进度条。比较阶段显示准备中；全复用时下载量为 0。
-- 下载完成：显示“更新已准备好/安装更新”，继续使用既有安装入口、专注保护、提权验签和安装维护流程。
-- 关于页：移除检查按钮、命令、事件订阅及按钮样式，保留版本、链接和其他内容。
+当前版本优先读取安装目录中的 `FocusTime.ReleaseVersion.txt`，否则读取程序集版本。周期判断不会跳过已安装版本过滤。已下载内容仍按 SHA-256 复用，重启后重新准备并校验，不直接信任旧暂存目录。
 
-`LocalUpdateSource` 与 `HttpUpdateSource` 的索引和文件协议没有修改，仅提供缓存隔离标识。下载引擎的签名验证、文件哈希、内容缓存和安装维护接口保持原有流程；本轮补充字节总量规划及流式进度报告，没有修改服务端接口。
+## 下载图标及面板
 
-## 本轮修改文件
+按钮默认 `Collapsed`。只有同时满足“首页、非专注全屏、`SoftwareUpdates.HasUpdate=true`”时显示；直接复用 `HasUpdate`，不另建更新判断逻辑。
 
-| 文件 | 修改内容 |
+| 状态 | 图标行为 |
 | --- | --- |
-| `src/FocusApp.Desktop/App.xaml.cs` | 首帧后发起唯一启动检查 |
-| `src/FocusApp.Desktop/ViewModels/SoftwareUpdateViewModel.cs` | 5 天判断、后台检查、恢复签名状态、静默失败、下载状态与进度 |
-| `src/FocusApp.Desktop/Services/SoftwareUpdateStateStore.cs` | 新增 UTC 与签名清单的原子持久化 |
-| `src/FocusApp.Desktop/MainWindow.xaml`、`.xaml.cs` | 提示点、说明和进度；按钮只开关面板，移除悬停打开及点击检查 |
-| `src/FocusApp.Desktop/ViewModels/AboutAppModalViewModel.cs`、`Views/AboutAppModal.xaml` | 删除手动检查及绑定 |
-| `src/FocusApp.Desktop/ViewModels/MainWindowViewModel.cs` | 关于页解耦，更新状态可注入独立界面测试 |
-| `src/FocusApp.Contracts/Updates/UpdateSources.cs` | 本地/HTTP 源的缓存标识 |
-| `src/FocusApp.Contracts/Updates/UpdateModels.cs`、`UpdatePreparation.cs` | 下载总字节与流式进度，保留原有校验及准备结果 |
-| `tests/FocusApp.Tests/Updates/SoftwareUpdateTests.cs` | 周期、静默重试、缓存验签、已安装版本过滤、后台执行和字节进度测试 |
-| `tests/FocusApp.Tests/Desktop/AboutAppModalTests.cs` | 移除旧检查按钮断言 |
-| `tests/FocusApp.UpdatePresentationSmoke/` | 独立进程的实际 WPF 界面验收，不触发真实提权安装 |
-| `Docs/IncrementalUpdates.md`、本文 | 同步机制和验收说明 |
+| 尚未检查或正在检查，没有有效缓存 | 隐藏 |
+| 最新版、源未配置、缓存版本不高于当前版本 | 隐藏 |
+| 存在已验签的新版本 | 显示图标及橙色提示点 |
+| 下载中、等待安装 | 持续显示，并保留进度/安装操作 |
+| 下载失败，仍有有效更新 | 保持显示，允许按原流程重试 |
+| 断网或检查失败 | 有有效新版本缓存则显示，否则隐藏 |
+| 升级成功后重启，包括离线 | 过滤已经安装的缓存版本后隐藏 |
 
-## 验收结果与边界
+`Collapsed` 不保留按钮占位，不参与键盘导航。复用 `IsVisibleChanged` 及 `HasUpdate` 状态事件，在图标隐藏时关闭更新面板。点击图标只开关面板，不请求检查、不清除已发现的版本；关于页继续保留版本信息，不新增检查入口。
 
-更新与发布安全回归 **57/57 通过**，失败/跳过均 0。首次检查、有/无更新、5 天前一刻跳过、满 5 天的下次启动检查、运行中不轮询、同次启动不重复、失败后重启重试、失败时保留旧时间和更新信息、缓存篡改拒绝、升级后隐藏已安装版本、增量复用与实际字节数均已验证。周期测试使用可控制的 UTC 时钟，没有实际等待 5 天。
+比较本机文件和缓存后，下载进度按唯一缺失内容计算总字节；比较阶段显示准备中，全部复用时下载量为 0。专注期间允许准备文件，安装仍等待专注结束，并沿用系统授权、保存退出、签名校验及维护流程。
 
-独立 WPF 进程验收通过：无更新图标点击无操作，橙色点和更新说明可见，开关面板不检查，限速文件读取期间显示百分比和字节总量，下载后进入待安装，重建状态对象恢复更新且不访问源，关于页没有检查按钮和命令、版本信息仍存在。界面截图位于 `.verify/startup-updates/ui-evidence/`，日志为 `.verify/startup-updates/ui-smoke-final.log`。
+## 本次改动范围
 
-既有 `Test-StagedUpdateLifecycle.ps1` 的客户端/服务文件应用、回滚、新增文件移除、服务就绪失败回滚、无基线拒绝均通过；`Test-UpdateProductionConfiguration.ps1` 通过，正式构建继续忽略开发环境源/公钥覆盖。
+- `SoftwareUpdateViewModel.CheckInterval`：5 天调整为 7 天。
+- `MainWindow.xaml`：原有按钮显示条件增加 `HasUpdate`，复用原有面板关闭事件。
+- 相关单元测试及独立 WPF 界面测试：更新 7 天边界，覆盖失败、离线缓存、版本过滤、折叠占位和面板关闭。
+- 同步本文及 `IncrementalUpdates.md`。不修改后端、签名协议、更新引擎或安装维护流程。
 
-**本轮没有重新打包和安装到真实服务环境**：WPF 验收的安装器为记录调用的测试替身，维护分支测试使用隔离文件和 SCM 替身。因此不能将本轮结果报告为普通用户 UAC、真实服务重启、真实安装替换或正式 HTTPS 服务器验证通过。上一轮 0.2.0→0.2.1 安装实测属于旧交互版本的历史证据；现有 D 盘安装包和已安装客户端未被本轮覆盖。
+## 验收
 
-测试目录目前受本机 `.git/info/exclude` 中 `/tests/` 规则排除，测试源码保存在上述本地目录；保持该 Git 规则，本次功能提交不包含这些测试源码。
+本轮结果及复测命令见 `.verify/seven-day-updates/TEST_RESULTS.md`。周期使用可控 UTC 时钟验证，包括满 7 天前一 tick、恰好满 7 天、运行中跨周期不触发，以及失败后下次启动重试。
 
-复测命令：
+2026-12-04 最终回归：更新机制 38/38、COS 下载源 58/58、发布安全 25/25，共 121 项通过，失败/跳过均为 0；独立 WPF 21 条断言通过。
 
-```powershell
-dotnet test tests/FocusApp.Tests/FocusApp.Tests.csproj --filter 'FullyQualifiedName~SoftwareUpdateTests|FullyQualifiedName~ReleaseSecurityTests'
-dotnet run --project tests/FocusApp.UpdatePresentationSmoke/FocusApp.UpdatePresentationSmoke.csproj
-powershell -NoProfile -File installer/tests/Test-StagedUpdateLifecycle.ps1
-pwsh -NoProfile -File installer/tests/Test-UpdateProductionConfiguration.ps1
-```
+现有工作区删除了 `Assets/Images/focusPage/c1.png`，但 `FocusTheme.Light.xaml` 仍引用它，直接运行完整 WPF 测试会因资源缺失失败。本轮未恢复该用户改动；WPF 通过结果来自独立构建，通过 `.verify/seven-day-updates/UiTestResources.targets` 注入 Git HEAD 中的原版图片夹具，构建产物位于 `.codex-build/seven-day-ui`。这验证了更新交互，不代表当前资源不完整的工作区已通过正常启动验收。
+
+后续启动问题复核（2026-12-04）：13:29 图片已恢复为原版，随后重新构建正常 Debug 桌面项目，0 警告、0 错误；不导入夹具的独立 WPF 验收 21 条断言全部通过。13:35 实际启动开发版 Desktop，成功创建主窗口且进程保持响应，原有系统服务未重启。上述缺失资源阻断已解除。日志为 `.verify/desktop-startup-rebuild-20261204.log`、`.verify/desktop-startup-ui-normal-20261204.log` 和 `.verify/desktop-startup-open-20261204.json`。
+
+WPF 验收运行独立测试窗口、隔离更新缓存和模拟安装器，覆盖默认隐藏、真实绑定显示、下载失败、下载进度、待安装、离线有效缓存、升级后离线隐藏、最新版隐藏及面板关闭；不触发真实安装或系统提权。本次源码改动尚未重新打包安装，不能把此前旧包的真实升级结果当作新显示逻辑的安装验收。
+
+部分既有测试目录受本机 `.git/info/exclude` 的 `/tests/` 规则排除；本次未修改排除或暂存规则，相关测试源码保留在本地测试目录。

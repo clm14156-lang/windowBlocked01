@@ -190,7 +190,8 @@ public sealed class CustomTimeModalViewModelTests
         Assert.Equal([30, 60, 90], home.VisibleDurationOptions.Take(3).Select(option => option.Minutes));
         modal.Minutes = 180;
         modal.ConfirmCommand.Execute(null);
-        Assert.Equal(0, modal.Minutes);
+        Assert.Equal(180, modal.Minutes);
+        Assert.Equal("该时间已存在，请勿重复添加。", modal.InputMessage);
         Assert.Equal(9, modal.CommonTimes.Count);
         Assert.Equal([30, 60, 90], modal.SelectedMinutes);
     }
@@ -237,7 +238,8 @@ public sealed class CustomTimeModalViewModelTests
         var beforeDuplicate = home.GetDurationPresets();
         modal.Minutes = 45;
         modal.ConfirmCommand.Execute(null);
-        Assert.Equal(string.Empty, modal.MinutesInput);
+        Assert.Equal("45", modal.MinutesInput);
+        Assert.Equal("该时间已存在，请勿重复添加。", modal.InputMessage);
         Assert.Equal(beforeDuplicate, home.GetDurationPresets());
         Assert.Equal(2, writes);
         Assert.False(home.FocusSession.IsFocusing);
@@ -250,10 +252,10 @@ public sealed class CustomTimeModalViewModelTests
 
     [Theory]
     [InlineData("", false)] [InlineData("0", false)] [InlineData("4", false)]
-    [InlineData("5", true)] [InlineData("480", true)] [InlineData("481", false)]
+    [InlineData("5", true)] [InlineData("480", true)] [InlineData("481", true)]
     [InlineData("30.5", false)] [InlineData("-30", false)] [InlineData("+30", false)]
-    [InlineData(" 30", false)] [InlineData("abc", false)] [InlineData("2147483648", false)]
-    [InlineData("120\n", false)] [InlineData("１２０", false)] [InlineData("1200", false)]
+    [InlineData(" 30", false)] [InlineData("abc", false)] [InlineData("2147483648", true)]
+    [InlineData("120\n", false)] [InlineData("１２０", false)] [InlineData("1200", true)]
     public void AddAcceptsOnlyWholeMinutesWithinTheSupportedRange(string input, bool valid)
     {
         var calls = 0;
@@ -265,5 +267,57 @@ public sealed class CustomTimeModalViewModelTests
         Assert.Equal(valid ? 1 : 0, calls);
         Assert.Equal(valid ? string.Empty : input, modal.MinutesInput);
         Assert.Empty(modal.SelectedMinutes);
+    }
+
+    [Fact]
+    public void CapacityAndDuplicateFeedbackAreShownOnlyAfterAddAndNeverPersistOrSelectAnything()
+    {
+        var calls = 0;
+        var modal = new CustomTimeModalViewModel(_ => { calls++; return true; },
+            Enumerable.Range(1,9).Select(n => new HomeDurationOptionViewModel("", "", false, n * 10)));
+        modal.Open();
+        modal.MinutesInput = "30";
+        Assert.Empty(modal.InputMessage);
+        modal.ConfirmCommand.Execute(null);
+        Assert.Equal("该时间已存在，请勿重复添加。", modal.InputMessage);
+        Assert.Equal("30", modal.MinutesInput);
+        modal.MinutesInput = "";
+        Assert.Empty(modal.InputMessage);
+        Assert.True(modal.ConfirmCommand.CanExecute(null));
+        modal.ConfirmCommand.Execute(null);
+        Assert.Equal("已达到上限（9/9）", modal.InputMessage);
+        modal.MinutesInput = "100";
+        Assert.Empty(modal.InputMessage);
+        modal.ConfirmCommand.Execute(null);
+        Assert.Equal("已达到上限（9/9）", modal.InputMessage);
+        Assert.Equal(0,calls); Assert.Equal(9,modal.CommonTimes.Count); Assert.Empty(modal.SelectedMinutes);
+        modal.DeleteTimeCommand.Execute(modal.CommonTimes[0]);
+        Assert.Empty(modal.InputMessage);
+        modal.CancelCommand.Execute(null); modal.Open();
+        Assert.Empty(modal.InputMessage);
+    }
+
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public void ClickingCustomDurationAlwaysLeavesEditingAndExpandsTheInput(bool alreadyExpanded)
+    {
+        var modal = new CustomTimeModalViewModel(_ => true);
+        modal.Open();
+        if(alreadyExpanded) modal.ToggleCustomDurationCommand.Execute(null);
+        modal.ToggleEditCommand.Execute(null);
+        modal.ToggleCustomDurationCommand.Execute(null);
+        Assert.False(modal.IsEditing); Assert.True(modal.IsCustomDurationExpanded);
+    }
+
+    [Theory]
+    [InlineData("500")] [InlineData("999")] [InlineData("999999999999999999999999")] [InlineData("000500")]
+    public void NumericValuesAboveTheMaximumAreCorrectedBeforeSubmission(string input)
+    {
+        var submitted = 0;
+        var modal = new CustomTimeModalViewModel(minutes => { submitted = minutes; return true; });
+        modal.Open(); modal.MinutesInput = input;
+        Assert.Equal("480",modal.MinutesInput); Assert.Empty(modal.InputMessage);
+        modal.ConfirmCommand.Execute(null);
+        Assert.Equal(480, submitted);
     }
 }

@@ -123,10 +123,10 @@ public sealed class HomePageViewModel : INotifyPropertyChanged
     public bool HasInterruptedFocus => InterruptedFocus is not null;
     public bool CanAbandonInterruptedFocus => InterruptedFocus is { IsForcedMode: false };
     public string InterruptedFocusDescription => InterruptedFocus is { } session
-        ? $"{FormatFocusTime(session.ActualSeconds)} / {FormatFocusTime(session.ConfiguredSeconds)}"
+        ? $"{FormatFocusTime(Math.Clamp(session.ConfiguredSeconds - session.ActualSeconds, 0, Math.Max(0, session.ConfiguredSeconds)))} / {FormatFocusTime(session.ConfiguredSeconds)}"
         : string.Empty;
     public double InterruptedFocusProgress => InterruptedFocus is { ConfiguredSeconds: > 0 } session
-        ? Math.Clamp((double)session.ActualSeconds / session.ConfiguredSeconds, 0, 1)
+        ? Math.Clamp((double)(session.ConfiguredSeconds - session.ActualSeconds) / session.ConfiguredSeconds, 0, 1)
         : 0;
 
     public bool CanResolveInterruptedFocus => _isRecoveryServiceConnected && !_isResolvingInterruptedFocus;

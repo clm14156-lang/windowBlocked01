@@ -259,7 +259,7 @@
                     </Grid>
                 </Grid>
             </Border>
-            <Grid x:Name="TaskCreationArea" Grid.Row="2" Height="{Binding CreationHeight}" ClipToBounds="True">
+            <Grid x:Name="TaskCreationArea" Grid.Row="2" Height="{Binding CreationHeight}" ClipToBounds="False">
                 <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding CreationHeight}" Value="0"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
                 <Border x:Name="TaskCreationSurface" Height="32" Margin="0,12,0,0" VerticalAlignment="Top" BorderThickness="1" CornerRadius="7">
                     <Border.Style><Style TargetType="Border"><Setter Property="Background" Value="{DynamicResource FloatingInputBackgroundBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource FloatingInputBorderBrush}"/><Style.Triggers>
@@ -267,7 +267,7 @@
                         <DataTrigger Binding="{Binding IsRootTaskLimitReached}" Value="True"><Setter Property="Background" Value="{DynamicResource FloatingSubTaskEntryBackgroundBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource FloatingInputBorderBrush}"/></DataTrigger>
                     </Style.Triggers></Style></Border.Style>
                     <Grid Margin="9,0">
-                        <TextBox x:Name="TaskTitleInput" Text="{Binding TaskTitle, UpdateSourceTrigger=PropertyChanged}"
+                        <views:SubTaskTitleInput x:Name="TaskTitleInput" EditingEnded="RootTaskInput_EditingEnded" Text="{Binding TaskTitle, UpdateSourceTrigger=PropertyChanged}"
                                  IsEnabled="{Binding CanCreateRootTask}" FontFamily="{DynamicResource FontFamilyPrimary}" FontSize="13" FontWeight="Normal"
                                  Foreground="{DynamicResource FloatingTaskTextBrush}" CaretBrush="{DynamicResource AccentPrimary}" Background="Transparent" BorderThickness="0"
                                  VerticalContentAlignment="Center" Padding="0" AcceptsReturn="False" AcceptsTab="False" AutomationProperties.Name="任务名称"
@@ -276,7 +276,7 @@
                             <TextBox.Style><Style TargetType="TextBox"><Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRootTaskLimitReached}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
                             </Style.Triggers></Style></TextBox.Style>
-                        </TextBox>
+                        </views:SubTaskTitleInput>
                         <TextBlock x:Name="RootTaskPlaceholder" Text="{Binding RootTaskPlaceholder}" FontFamily="{DynamicResource FontFamilyPrimary}" FontSize="13" FontWeight="Normal" VerticalAlignment="Center" IsHitTestVisible="False">
                             <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource FloatingSecondaryBrush}"/><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers>
                                 <DataTrigger Binding="{Binding TaskTitle}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>

@@ -16,6 +16,50 @@ namespace FocusApp.Tests.Desktop;
 public sealed class CustomTimeModalInteractionTests
 {
     [Fact]
+    public void AddFeedbackFitsBelowTheUnchangedInputAndExpandingCustomDurationHidesDeleteButtons()
+    {
+        RunSta(() =>
+        {
+            var home = new HomePageViewModel(Enumerable.Range(1,9)
+                .Select(n => new HomeDurationOptionViewModel("", "", false, n * 10)));
+            var model = home.CustomTimeModal;
+            model.Open(); model.ToggleEditCommand.Execute(null);
+            var modal = new CustomTimeModal { DataContext = model };
+            AddResources(modal);
+            var host = new Window { Content=modal, SizeToContent=SizeToContent.WidthAndHeight,
+                WindowStyle=WindowStyle.None, ShowInTaskbar=false, ShowActivated=false, Left=-32000, Top=-32000 };
+            try
+            {
+            host.Show(); Layout(modal,320,600);
+            var deleteButtons = Descendants<Button>(modal).Where(button => button.Command == model.DeleteTimeCommand).ToArray();
+            Assert.Equal(9,deleteButtons.Length); Assert.All(deleteButtons,button => Assert.True(button.IsVisible));
+            Invoke((Button)modal.FindName("ToggleCustomDurationButton")); PumpAnimation(); Layout(modal,320,600);
+            Assert.False(model.IsEditing); Assert.True(model.IsCustomDurationExpanded);
+            Assert.All(deleteButtons,button => Assert.False(button.IsVisible));
+            var input = (TextBox)modal.FindName("MinutesTextBox");
+            var message = (TextBlock)modal.FindName("CustomTimeInputMessage");
+            var inputBorder = (Border)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(input));
+            var background = inputBorder.Background; var border = inputBorder.BorderBrush;
+            var add = (Button)modal.FindName("AddCustomTimeButton");
+            Assert.False(message.IsVisible); Assert.True(add.IsEnabled);
+            Invoke(add); Layout(modal,320,600);
+            Assert.Equal("已达到上限（9/9）",message.Text); Assert.True(message.IsVisible);
+            Assert.True(message.TranslatePoint(new Point(),modal).Y >= inputBorder.TranslatePoint(new Point(0,inputBorder.ActualHeight),modal).Y);
+            Assert.True(message.TranslatePoint(new Point(0,message.ActualHeight),modal).Y < modal.ActualHeight);
+            Render(modal,"custom-time-capacity-feedback");
+            input.Text = "30"; Layout(modal,320,600);
+            Assert.False(message.IsVisible);
+            Invoke(add); Layout(modal,320,600);
+            Assert.Equal("该时间已存在，请勿重复添加。",message.Text);
+            Assert.Same(background,inputBorder.Background); Assert.Same(border,inputBorder.BorderBrush);
+            Assert.Equal(9,model.CommonTimes.Count);
+            Render(modal,"custom-time-duplicate-feedback");
+            }
+            finally { host.Close(); }
+        });
+    }
+
+    [Fact]
     public void ClicksRenderUpToFourActiveButtonsAndAllPointerStatesKeepTheCardFixed()
     {
         RunSta(() =>
@@ -251,7 +295,7 @@ public sealed class CustomTimeModalInteractionTests
                 input.RaiseEvent(validPaste);
                 Assert.False(validPaste.CommandCancelled);
                 Assert.True(SendKey(Key.Space));
-                foreach (var invalid in new[] { "", "0", "4", "481", "1200", "99999999999999999" })
+                foreach (var invalid in new[] { "", "0", "4" })
                 {
                     input.Text = invalid;
                     Layout(modal, 320, 600);
@@ -267,6 +311,14 @@ public sealed class CustomTimeModalInteractionTests
                 Assert.Equal(string.Empty, input.Text);
                 Assert.False(add.IsEnabled);
                 Assert.Equal(new[] { 30 }, model.SelectedMinutes);
+                foreach (var overflow in new[] { "500", "999", "99999999999999999" })
+                {
+                    input.Text = overflow;
+                    Layout(modal, 320, 600);
+                    Assert.Equal("480", input.Text);
+                    Assert.Equal(480, model.Minutes);
+                    Assert.True(add.IsEnabled);
+                }
                 // Reversing an in-flight transition must settle in the latest requested state.
                 Invoke((Button)modal.FindName("ToggleCustomDurationButton"));
                 Invoke((Button)modal.FindName("ToggleCustomDurationButton"));

@@ -16,6 +16,11 @@ public sealed class SubTaskTitleInput : TextBox
     protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
     {
         base.OnGotKeyboardFocus(e);
+        ContinueEditing();
+    }
+
+    internal void ContinueEditing()
+    {
         if (_owner is not null || !IsKeyboardFocusWithin || Window.GetWindow(this) is not { } owner) return;
         _owner = owner;
         owner.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OwnerPreviewMouseDown), handledEventsToo: true);

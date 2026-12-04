@@ -46,7 +46,7 @@ public sealed class MainWindowViewModelTests
 
         if (loginAccount is not null)
         {
-            viewModel.AuthModal.LoginAccount = loginAccount;
+            viewModel.AuthModal.LoginAccount = FakeAccountClient.Email(loginAccount);
             viewModel.AuthModal.LoginPassword = password!;
             await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         }
@@ -73,7 +73,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void CompletedFocusSession_IsAddedToTheInMemoryStatisticsSource()
+    public async Task CompletedFocusSession_IsAddedToTheInMemoryStatisticsSource()
     {
         var now = new DateTime(2026, 8, 27, 10, 0, 0);
         var session = new FocusSessionViewModel(() => now, false);
@@ -85,6 +85,8 @@ public sealed class MainWindowViewModelTests
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var viewModel = CreateMainWindow([home, statistics], account, homePage,
             statisticsPage: new StatisticsOverviewViewModel(false, localNowProvider: () => now));
+        viewModel.AuthModal.LoginAccount=FakeAccountClient.Email("123");viewModel.AuthModal.LoginPassword="123";
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         var recordCount = viewModel.StatisticsPage.FocusSessionRecords.Count;
 
         session.Start(1);
@@ -151,7 +153,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void NaturalFocus_ReturnsHomeWithoutToastAndPreservesCompletedTasks()
+    public async Task NaturalFocus_ReturnsHomeWithoutToastAndPreservesCompletedTasks()
     {
         var session = new FocusSessionViewModel(runTimer: false);
         var homePage = new HomePageViewModel(
@@ -161,6 +163,8 @@ public sealed class MainWindowViewModelTests
         var account = new NavigationItemViewModel(NavigationPage.Account, "Account", "A");
         var viewModel = CreateMainWindow([home], account, homePage);
         var recordCount = viewModel.StatisticsPage.FocusSessionRecords.Count;
+        viewModel.AuthModal.LoginAccount=FakeAccountClient.Email("123");viewModel.AuthModal.LoginPassword="123";
+        await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         var target = new FocusTargetViewModel("学习", ["任务一", "任务二"]);
         session.Start(1, target);
         session.AdvancePreparationBy(TimeSpan.FromSeconds(5));
@@ -372,7 +376,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void CustomDuration_OpensWithZeroMinutesAndValidatesBoundariesInRealTime()
+    public void CustomDuration_OpensEmptyAndClampsTheUpperBoundaryInRealTime()
     {
         var viewModel = new HomePageViewModel(
             [
@@ -382,7 +386,7 @@ public sealed class MainWindowViewModelTests
 
         viewModel.CustomTimeModal.Open();
 
-        Assert.Equal("0", viewModel.CustomTimeModal.MinutesInput);
+        Assert.Equal(string.Empty, viewModel.CustomTimeModal.MinutesInput);
         Assert.False(viewModel.CustomTimeModal.IsDurationValid);
         Assert.False(viewModel.CustomTimeModal.ConfirmCommand.CanExecute(null));
 
@@ -400,11 +404,12 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.CustomTimeModal.ConfirmCommand.CanExecute(null));
 
         viewModel.CustomTimeModal.MinutesInput = "481";
-        Assert.False(viewModel.CustomTimeModal.ConfirmCommand.CanExecute(null));
+        Assert.Equal("480", viewModel.CustomTimeModal.MinutesInput);
+        Assert.True(viewModel.CustomTimeModal.ConfirmCommand.CanExecute(null));
     }
 
     [Fact]
-    public void CustomDuration_InvalidDirectExecutionDoesNotCreateAnOption()
+    public void CustomDuration_AboveMaximumAddsOnlyTheCorrectedOption()
     {
         var common = new HomeDurationOptionViewModel("30", string.Empty, true, 30);
         var custom = new HomeDurationOptionViewModel("Custom", "clock");
@@ -415,7 +420,8 @@ public sealed class MainWindowViewModelTests
         viewModel.CustomTimeModal.ConfirmCommand.Execute(null);
 
         Assert.DoesNotContain(viewModel.DurationOptions, option => option.Minutes == 481);
-        Assert.Equal("481", viewModel.CustomTimeModal.MinutesInput);
+        Assert.Contains(viewModel.DurationOptions, option => option.Minutes == 480);
+        Assert.Equal(string.Empty, viewModel.CustomTimeModal.MinutesInput);
     }
 
     [Fact]
@@ -428,7 +434,7 @@ public sealed class MainWindowViewModelTests
 
         viewModel.CustomTimeModal.SelectTimeCommand.Execute(common);
 
-        Assert.Equal("0", viewModel.CustomTimeModal.MinutesInput);
+        Assert.Equal(string.Empty, viewModel.CustomTimeModal.MinutesInput);
         Assert.False(viewModel.CustomTimeModal.ConfirmCommand.CanExecute(null));
         Assert.False(common.IsSelected);
     }
@@ -546,7 +552,8 @@ public sealed class MainWindowViewModelTests
 
         viewModel.CustomTimeModal.ConfirmCommand.Execute(null);
 
-        Assert.Equal(999, viewModel.CustomTimeModal.Minutes);
+        Assert.Equal(480, viewModel.CustomTimeModal.Minutes);
+        Assert.Equal("已达到上限（9/9）", viewModel.CustomTimeModal.InputMessage);
         Assert.True(viewModel.CustomTimeModal.IsOpen);
         Assert.Equal(9, viewModel.CustomTimeModal.CommonTimes.Count);
     }
@@ -584,7 +591,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "123";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("123");
         viewModel.AuthModal.LoginPassword = "123";
 
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
@@ -607,7 +614,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "123";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("123");
         viewModel.AuthModal.LoginPassword = "123";
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
@@ -630,7 +637,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "123";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("123");
         viewModel.AuthModal.LoginPassword = "123";
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
@@ -650,7 +657,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], account, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "123";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("123");
         viewModel.AuthModal.LoginPassword = "123";
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAuthCommand.Execute(null);
@@ -677,7 +684,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], accountNavigation, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = account;
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email(account);
         viewModel.AuthModal.LoginPassword = password;
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
 
@@ -703,7 +710,7 @@ public sealed class MainWindowViewModelTests
         var homePage = new HomePageViewModel([new HomeDurationOptionViewModel("25 minutes", string.Empty)]);
         var viewModel = CreateMainWindow([home], accountNavigation, homePage);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "789";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("789");
         viewModel.AuthModal.LoginPassword = "789";
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.LogoutCommand.Execute(null);
@@ -726,7 +733,7 @@ public sealed class MainWindowViewModelTests
         var viewModel = CreateMainWindow([home, settings], accountNavigation, homePage);
         viewModel.NavigateCommand.Execute(settings);
         viewModel.OpenAuthCommand.Execute(null);
-        viewModel.AuthModal.LoginAccount = "789";
+        viewModel.AuthModal.LoginAccount = FakeAccountClient.Email("789");
         viewModel.AuthModal.LoginPassword = "789";
         await ((AsyncCommand)viewModel.AuthModal.LoginCommand).ExecuteAsync();
         viewModel.OpenAccountSyncCommand.Execute(null);

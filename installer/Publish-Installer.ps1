@@ -18,6 +18,7 @@ param(
     [uri]$TimestampUrl,
     [string]$UpdatePublicKeyFile,
     [uri]$UpdateFeedUrl,
+    [uri]$UpdateApiBaseUrl,
     [string]$UpdateSigningKeyFile,
     [string]$UpdateFeedDirectory,
     [string]$UpdateNotes = '',
@@ -73,10 +74,15 @@ if (!$UnsignedTestBuild -and $ReusePublish) {
 $productionBuild = (!$UnsignedTestBuild).ToString().ToLowerInvariant()
 if ($PSVersionTable.PSVersion -lt [version]'7.2') { throw 'Packaging requires PowerShell 7.2 or later.' }
 if ($SkipMembershipServerCheck -and !$UnsignedTestBuild) { throw 'A formal release must verify the running membership signing key.' }
-if ($LocalUpdateDirectory -and (!$UnsignedTestBuild -or $UpdateFeedUrl -or !$UpdatePublicKeyFile -or ![IO.Path]::IsPathFullyQualified($LocalUpdateDirectory))) {
+if ($LocalUpdateDirectory -and (!$UnsignedTestBuild -or $UpdateFeedUrl -or $UpdateApiBaseUrl -or !$UpdatePublicKeyFile -or ![IO.Path]::IsPathFullyQualified($LocalUpdateDirectory))) {
     throw 'A packaged local update directory requires an unsigned test build, a public key, an absolute path and no HTTPS update feed.'
 }
 if ($LocalUpdateDirectory) { $LocalUpdateDirectory = [IO.Path]::GetFullPath($LocalUpdateDirectory) }
+if ($UpdateApiBaseUrl -and ($UpdateFeedUrl -or !$UpdatePublicKeyFile -or !$UpdateApiBaseUrl.IsAbsoluteUri -or
+    ($UpdateApiBaseUrl.Scheme -ne 'https' -and !($UnsignedTestBuild -and $UpdateApiBaseUrl.Scheme -eq 'http' -and $UpdateApiBaseUrl.IsLoopback)) -or
+    $UpdateApiBaseUrl.UserInfo -or $UpdateApiBaseUrl.Query -or $UpdateApiBaseUrl.Fragment -or !$UpdateApiBaseUrl.AbsolutePath.EndsWith('/'))) {
+    throw 'An update API requires a public key, HTTPS (unsigned tests may use loopback HTTP), a trailing / and no static/local feed.'
+}
 . (Join-Path $PSScriptRoot 'MembershipReleaseTrust.ps1')
 if (!$MembershipTrustFile) { $MembershipTrustFile = Join-Path $repository 'src\FocusApp.Service\Config\MembershipTrust.json' }
 $effectiveApi = if ($ApiBaseUrl) { $ApiBaseUrl } else { [uri]'http://127.0.0.1:5080/' }
@@ -109,7 +115,8 @@ if ($UpdateSigningKeyFile) {
         }
     } finally { $signingRsa.Dispose() }
 }
-@{ publicKeyPem=$updatePublicKey; feedUrl=$(if ($UpdateFeedUrl) { $UpdateFeedUrl.AbsoluteUri } else { $null }); localDirectory=$LocalUpdateDirectory } |
+@{ publicKeyPem=$updatePublicKey; feedUrl=$(if ($UpdateFeedUrl) { $UpdateFeedUrl.AbsoluteUri } else { $null }); localDirectory=$LocalUpdateDirectory;
+    apiBaseUrl=$(if ($UpdateApiBaseUrl) { $UpdateApiBaseUrl.AbsoluteUri } else { $null }) } |
     ConvertTo-Json | Set-Content -LiteralPath $updateTrustInput -Encoding utf8
 
 function Assert-ToolPublisher([string]$Path, [string]$Organization) {

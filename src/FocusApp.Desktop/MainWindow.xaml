@@ -318,6 +318,7 @@
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding CurrentPage}" Value="{x:Static vm:NavigationPage.Home}" />
                                                 <Condition Binding="{Binding HomePage.FocusSession.IsFullScreenVisible}" Value="False" />
+                                                <Condition Binding="{Binding SoftwareUpdates.HasUpdate}" Value="True" />
                                             </MultiDataTrigger.Conditions>
                                             <Setter Property="Visibility" Value="Visible" />
                                         </MultiDataTrigger>

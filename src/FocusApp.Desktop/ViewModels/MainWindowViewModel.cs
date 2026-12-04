@@ -234,7 +234,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         MembershipVerification.Active when IsLifetimeMember => "永久有效",
         MembershipVerification.Active when Membership?.Status.GrantExpiresAtUtc is { } expiry => $"截止：{expiry.LocalDateTime:yyyy-MM-dd}",
         MembershipVerification.Expired => "会员已到期",
-        MembershipVerification.Pending => "会员待验证",
+        MembershipVerification.Pending => "请联网验证会员",
         _ => ""
     };
     public string AccountMembershipDescription => Membership?.Status.Error ?? AccountMembershipDetails;

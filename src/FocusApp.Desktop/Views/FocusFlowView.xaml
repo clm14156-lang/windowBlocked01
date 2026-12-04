@@ -614,10 +614,19 @@
                     </StackPanel>
                     <Border x:Name="CompletionRecordStatusBar" MinWidth="176" Height="34" Margin="0,20,0,0"
                             Padding="16,0" HorizontalAlignment="Center" CornerRadius="17" BorderThickness="0" Effect="{x:Null}"
-                            Background="{DynamicResource FocusRecordStatusBackground}"
                             Visibility="{Binding CompletionRecordStatus.IsVisible, Converter={StaticResource BooleanToVisibilityConverter}}"
                             AutomationProperties.Name="{Binding Text, ElementName=CompletionRecordStatusText}"
                             AutomationProperties.LiveSetting="Polite">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{StaticResource FocusCompletionCapsuleBackground}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsDarkFocusTheme}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource FocusCompletionNightCapsuleBackground}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Viewbox x:Name="CompletionLocalCloudIcon" Width="24" Height="24">
                                 <Viewbox.Style>
@@ -657,11 +666,9 @@
                             </Viewbox>
                             <Border x:Name="CompletionRecordStatusDivider" Width="1" Height="18" Margin="10,0,12,0"
                                     Background="{DynamicResource FocusCompletionDividerBrush}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="CompletionRecordStatusText" VerticalAlignment="Center"
-                                       FontFamily="{DynamicResource FontFamilyPrimary}" FontSize="{DynamicResource BodyFontSize}"
-                                       FontWeight="{DynamicResource FontWeightSemiBold}" Foreground="{DynamicResource FocusRecordStatusText}">
+                            <TextBlock x:Name="CompletionRecordStatusText" VerticalAlignment="Center">
                                 <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource FocusCompletionStatisticLabelTextStyle}">
                                         <Setter Property="Text" Value="{DynamicResource FocusRecordSavedLocal}"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding CompletionRecordStatus.State}" Value="{x:Static vm:CompletionRecordSaveState.Synced}">
